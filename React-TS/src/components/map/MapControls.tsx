@@ -42,7 +42,7 @@ export function MapControls() {
   if (!coords) return null;
 
   return (
-    <div className="absolute bottom-2 left-2 z-[1000] bg-white/90 dark:bg-zinc-900/90 backdrop-blur-sm px-2 py-1 rounded text-xs font-mono text-muted-foreground shadow-sm border">
+    <div className="hidden md:block absolute bottom-2 left-2 z-[1000] bg-white/90 dark:bg-zinc-900/90 backdrop-blur-sm px-2 py-1 rounded text-xs font-mono text-muted-foreground shadow-sm border">
       {coords}
     </div>
   );

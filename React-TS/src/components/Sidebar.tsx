@@ -11,7 +11,7 @@ export function Sidebar() {
   if (!network) return null;
 
   return (
-    <div className="w-[380px] h-full flex flex-col border-r bg-background">
+    <div className="absolute inset-y-0 left-0 z-[1100] w-[var(--sidebar-w)] shadow-2xl md:static md:z-auto md:shadow-none shrink-0 h-full flex flex-col border-r bg-background">
       {sidebarMode === 'transient' ? (
         <TransientPanel />
       ) : (

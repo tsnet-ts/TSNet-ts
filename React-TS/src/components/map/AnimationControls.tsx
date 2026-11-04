@@ -67,7 +67,8 @@ export function AnimationControls() {
   if (!animationActive || !results) return null;
 
   return (
-    <div className="absolute bottom-4 left-1/2 -translate-x-1/2 z-[1000] bg-white rounded-lg shadow-lg border border-gray-200 px-4 py-2 flex items-center gap-3 select-none">
+    // Phone: a top bar beside Leaflet's zoom buttons, so it doesn't collide with the chart at the bottom.
+    <div className="absolute top-2 left-14 right-2 md:top-auto md:right-auto md:bottom-4 md:left-1/2 md:-translate-x-1/2 z-[1000] bg-white rounded-lg shadow-lg border border-gray-200 px-2 py-1.5 md:px-4 md:py-2 flex flex-wrap md:flex-nowrap items-center gap-x-1.5 gap-y-1 md:gap-3 select-none">
       {/* Play/Pause */}
       <button
         onClick={togglePlay}
@@ -92,11 +93,12 @@ export function AnimationControls() {
         max={Math.max(numSteps - 1, 1)}
         value={currentIndex}
         onChange={(e) => setCurrentIndex(Number(e.target.value))}
-        className="w-40 h-1.5 accent-blue-600"
+        // Phone: the slider gets its own full-width row so it stays usable.
+        className="order-last basis-full md:order-none md:basis-auto md:w-40 h-1.5 accent-blue-600"
       />
 
       {/* Time display */}
-      <span className="text-xs font-mono text-gray-600 w-16 text-center">
+      <span className="text-xs font-mono text-gray-600 w-14 md:w-16 shrink-0 text-center">
         {currentTime.toFixed(3)}s
       </span>
 
@@ -115,7 +117,7 @@ export function AnimationControls() {
       <select
         value={animationMetric}
         onChange={(e) => setAnimationMetric(e.target.value as AnimationMetric)}
-        className="text-xs border rounded px-1 py-0.5 max-w-[11rem]"
+        className="min-w-0 flex-1 md:flex-none text-xs border rounded px-1 py-0.5 md:max-w-[11rem]"
       >
         {ANIMATION_METRIC_OPTIONS.map((o) => (
           <option key={o.id} value={o.id}>{o.label}</option>

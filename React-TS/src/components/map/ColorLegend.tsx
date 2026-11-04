@@ -33,7 +33,8 @@ export function ColorLegend() {
   const label = animationMetricLabel(animationMetric);
 
   return (
-    <div className="absolute left-3 top-1/2 -translate-y-1/2 z-[1000] bg-white rounded-lg shadow-lg border border-gray-200 px-2 py-3 flex flex-col items-center select-none">
+    // Phone: top-right under the animation bar, clear of the sidebar tab (left) and the chart (bottom).
+    <div className="absolute right-2 top-24 scale-[0.85] origin-top-right md:scale-100 md:right-auto md:left-3 md:top-1/2 md:-translate-y-1/2 z-[1000] bg-white rounded-lg shadow-lg border border-gray-200 px-2 py-3 flex flex-col items-center select-none">
       <span className="text-[10px] font-medium text-gray-600 mb-1 whitespace-nowrap">{label}</span>
 
       {/* Max label */}

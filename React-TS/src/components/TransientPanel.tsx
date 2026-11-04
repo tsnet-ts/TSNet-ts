@@ -4,6 +4,8 @@ import { useUIStore } from '@/store';
 import { useSimulationStore } from '@/store';
 import { Zap, ChevronRight, ChevronLeft, Plus, Trash2, MousePointerClick, Play, ArrowLeft, Settings, List, Pencil, Check, Download } from 'lucide-react';
 import { downloadSimulationResults } from '@/lib/download-results';
+import { isMobileViewport } from '@/lib/use-is-mobile';
+import { newId } from '@/lib/utils';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
@@ -137,7 +139,7 @@ export function TransientPanel() {
     const existing = events.find((e) => e.elementId === pickedElement.id);
     if (existing) return;
     const base = {
-      id: crypto.randomUUID(),
+      id: newId(),
       elementId: pickedElement.id,
       elementName: pickedElement.name,
     };
@@ -194,6 +196,8 @@ export function TransientPanel() {
       setProgress(99, 'Preparing view…');
       await waitAnimationFrames(2);
       setSidebarMode('network');
+      // On a phone the drawer covers the map; close it so the results are visible.
+      if (isMobileViewport()) useUIStore.getState().setSidebarOpen(false);
       setStatus('success');
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Simulation failed';

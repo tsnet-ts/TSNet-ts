@@ -4,6 +4,7 @@ import { useUIStore } from '@/store';
 import type { PlottedElement } from '@/store';
 import { useNetworkStore } from '@/store';
 import { pickRandomJunctionWithResults } from '@/lib/pick-random-junction';
+import { useIsMobile } from '@/lib/use-is-mobile';
 import {
   getNodeValues,
   getPipeEndpointValues,
@@ -87,6 +88,7 @@ export function ResultChart() {
   const [metric, setMetric] = useState<PlotMetricId>('head');
   const [delta, setDelta] = useState(true);
   const [size, setSize] = useState({ width: 420, height: 260 });
+  const isMobile = useIsMobile();
   const [query, setQuery] = useState('');
   const [searchOpen, setSearchOpen] = useState(false);
   const searchRef = useRef<HTMLDivElement | null>(null);
@@ -260,7 +262,9 @@ export function ResultChart() {
     ? `${activeDef.label} change (${activeDef.units})`
     : (activeDef?.yAxisLabel ?? '');
   const chartWidth = Math.max(size.width, plottedElements.length > 1 ? 520 : size.width);
-  const plotHeight = Math.max(140, size.height - (plottedElements.length > 0 ? 96 : 56));
+  // Phone: full-width card with a fixed height that leaves most of the map visible.
+  const boxHeight = isMobile ? 230 : size.height;
+  const plotHeight = Math.max(isMobile ? 120 : 140, boxHeight - (plottedElements.length > 0 ? 96 : 56));
 
   const addFromSearch = (el: PlottedElement) => {
     addPlottedElement(el);
@@ -280,19 +284,23 @@ export function ResultChart() {
 
   return (
     <div
-      className="absolute bottom-4 right-4 z-[1000] bg-card/95 backdrop-blur-sm rounded-xl shadow-lg border flex flex-col"
-      style={{ width: chartWidth, height: size.height }}
+      className={
+        isMobile
+          ? 'absolute inset-x-2 bottom-2 z-[1000] bg-card/95 backdrop-blur-sm rounded-xl shadow-lg border flex flex-col'
+          : 'absolute bottom-4 right-4 z-[1000] bg-card/95 backdrop-blur-sm rounded-xl shadow-lg border flex flex-col'
+      }
+      style={isMobile ? { height: boxHeight } : { width: chartWidth, height: boxHeight }}
     >
       <div
         onMouseDown={handleResizeStart}
-        className="absolute top-0 left-0 w-4 h-4 cursor-nw-resize z-10 flex items-center justify-center"
+        className="absolute top-0 left-0 w-4 h-4 cursor-nw-resize z-10 hidden md:flex items-center justify-center"
         title="Drag to resize"
       >
         <svg width="8" height="8" viewBox="0 0 8 8" className="text-muted-foreground/50">
           <path d="M0 8L8 0M0 5L5 0M0 2L2 0" stroke="currentColor" strokeWidth="1.2" />
         </svg>
       </div>
-      <div className="flex items-center justify-between gap-2 px-4 pt-3 pb-1">
+      <div className="flex items-center justify-between gap-2 px-3 md:px-4 pt-3 pb-1">
         <div ref={searchRef} className="relative min-w-0 flex-1">
           <Search className="pointer-events-none absolute left-2 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
           <Input
@@ -331,7 +339,7 @@ export function ResultChart() {
         <div className="flex items-center gap-1.5 shrink-0">
           {available.length > 0 && (
             <Select value={plotMetric} onValueChange={(v) => setMetric(v as PlotMetricId)}>
-              <SelectTrigger className="h-7 w-[11rem] px-2 text-[10px] shadow-none">
+              <SelectTrigger className="h-7 w-[7.5rem] sm:w-[11rem] px-2 text-[10px] shadow-none">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent
@@ -367,7 +375,7 @@ export function ResultChart() {
       </div>
 
       {plottedElements.length > 0 && (
-        <div className="flex flex-wrap gap-1 px-4 pb-1">
+        <div className="flex flex-wrap gap-1 px-3 md:px-4 pb-1">
           {plottedElements.map((el) => (
             <span
               key={`${el.type}-${el.id}`}
