@@ -190,16 +190,24 @@ export function TransientPanel() {
     setProgress(0, 'Starting...');
     setPlottedElements([]);
     console.log('[TSNet Debug] Run Simulation clicked', { events, settings });
+    // If the user starts over (New File / another network) mid-run, drop this run's output.
+    const runNetwork = useNetworkStore.getState().network;
+    const isStale = () => useNetworkStore.getState().network !== runNetwork;
     try {
-      const results = await runSimulation(rawInpContent, events, settings, (p, stage) => setProgress(p, stage));
+      const results = await runSimulation(rawInpContent, events, settings, (p, stage) => {
+        if (!isStale()) setProgress(p, stage);
+      });
+      if (isStale()) return;
       setResults(results);
       setProgress(99, 'Preparing view…');
       await waitAnimationFrames(2);
+      if (isStale()) return;
       setSidebarMode('network');
       // On a phone the drawer covers the map; close it so the results are visible.
       if (isMobileViewport()) useUIStore.getState().setSidebarOpen(false);
       setStatus('success');
     } catch (err) {
+      if (isStale()) return;
       const message = err instanceof Error ? err.message : 'Simulation failed';
       console.error('[TSNet Debug] Simulation failed:', err);
       setError(message);

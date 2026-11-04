@@ -21,6 +21,7 @@ import { DemoVideo } from '@/components/landing/DemoVideo';
 import { AppLogo } from '@/components/icons/AppLogo';
 import { GitHubIcon } from '@/components/icons/GitHubIcon';
 import { cn, newId } from '@/lib/utils';
+import { resetSession } from '@/lib/reset-session';
 import { EXAMPLE_PRESETS } from '@/lib/example-presets';
 import { publicUrl } from '@/lib/public-url';
 import type { TransientEvent } from '@/types';
@@ -54,7 +55,6 @@ export function FileUpload() {
   const setNetwork = useNetworkStore((s) => s.setNetwork);
   const setShowUpload = useUIStore((s) => s.setShowUpload);
   const setSidebarMode = useUIStore((s) => s.setSidebarMode);
-  const resetSimulation = useSimulationStore((s) => s.reset);
   const addEvent = useSimulationStore((s) => s.addEvent);
   const updateSettings = useSimulationStore((s) => s.updateSettings);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -86,9 +86,9 @@ export function FileUpload() {
         const content = e.target?.result as string;
         try {
           const { network, projection } = await parseInpFile(content, projectionMode);
+          resetSession();
           setNetwork(network, content, file.name, projection);
           setShowUpload(false);
-          resetSimulation();
         } catch (err) {
           console.error('Failed to parse INP file:', err);
           showUploadError('Failed to load network', getUploadErrorMessage(err));
@@ -99,7 +99,7 @@ export function FileUpload() {
       };
       reader.readAsText(file);
     },
-    [setNetwork, setShowUpload, resetSimulation, projectionMode, showUploadError]
+    [setNetwork, setShowUpload, projectionMode, showUploadError]
   );
 
   const handleDrop = useCallback(
@@ -137,8 +137,8 @@ export function FileUpload() {
       const res = await fetch(preset.file);
       const content = await res.text();
       const { network, projection } = await parseInpFile(content, preset.mode);
+      resetSession();
       setNetwork(network, content, preset.network, projection);
-      resetSimulation();
       updateSettings(preset.settings);
       for (const evt of preset.events) {
         addEvent({ ...evt, id: newId() } as TransientEvent);

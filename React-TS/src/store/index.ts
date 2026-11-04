@@ -107,14 +107,20 @@ interface AnimationState {
   setCurrentIndex: (i: number) => void;
   setSpeed: (s: number) => void;
   setAnimationMetric: (m: AnimationMetric) => void;
+  reset: () => void;
 }
 
-export const useAnimationStore = create<AnimationState>((set) => ({
+const initialAnimation = {
   animationActive: false,
   playing: false,
   currentIndex: 0,
   speed: 1,
-  animationMetric: 'headChange',
+  animationMetric: 'headChange' as AnimationMetric,
+};
+
+export const useAnimationStore = create<AnimationState>((set) => ({
+  ...initialAnimation,
+  reset: () => set(initialAnimation),
   startAnimation: () => set({ animationActive: true, playing: false, currentIndex: 0 }),
   stopAnimation: () => set({ animationActive: false, playing: false, currentIndex: 0 }),
   togglePlay: () => set((s) => ({ playing: !s.playing })),
@@ -155,17 +161,23 @@ interface UIState {
   setSidebarOpen: (open: boolean) => void;
   setShowUpload: (show: boolean) => void;
   zoomToElement: (id: string | null) => void;
+  reset: () => void;
 }
 
-export const useUIStore = create<UIState>((set) => ({
+const initialUI = {
   selectedElementId: null,
   selectedElementType: null,
-  plottedElements: [],
-  sidebarTab: 'network',
-  sidebarMode: 'network',
+  plottedElements: [] as PlottedElement[],
+  sidebarTab: 'network' as UIState['sidebarTab'],
+  sidebarMode: 'network' as UIState['sidebarMode'],
   sidebarOpen: true,
   showUpload: true,
   zoomToElementId: null,
+};
+
+export const useUIStore = create<UIState>((set) => ({
+  ...initialUI,
+  reset: () => set(initialUI),
   selectElement: (id, type) => set({ selectedElementId: id, selectedElementType: type }),
   addPlottedElement: (el) =>
     set((s) => {

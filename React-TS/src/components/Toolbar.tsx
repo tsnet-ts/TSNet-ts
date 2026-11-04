@@ -7,12 +7,11 @@ import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
 import { Separator } from '@/components/ui/separator';
 import { downloadSimulationResults } from '@/lib/download-results';
+import { resetSession } from '@/lib/reset-session';
 
 export function Toolbar() {
   const fileName = useNetworkStore((s) => s.fileName);
   const network = useNetworkStore((s) => s.network);
-  const clearNetwork = useNetworkStore((s) => s.clearNetwork);
-  const setShowUpload = useUIStore((s) => s.setShowUpload);
   const setSidebarMode = useUIStore((s) => s.setSidebarMode);
   const setSidebarOpen = useUIStore((s) => s.setSidebarOpen);
   const status = useSimulationStore((s) => s.status);
@@ -34,8 +33,7 @@ export function Toolbar() {
   };
 
   const handleNewFile = () => {
-    clearNetwork();
-    setShowUpload(true);
+    resetSession();
   };
 
   return (
