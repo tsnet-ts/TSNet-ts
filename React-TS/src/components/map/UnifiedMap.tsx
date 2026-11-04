@@ -13,10 +13,28 @@ import { ColorLegend } from './ColorLegend';
 import type { LatLngBoundsExpression } from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 
+const FIT_PADDING = 30;
+
 function FitBounds({ bounds }: { bounds: LatLngBoundsExpression }) {
   const map = useMap();
   useEffect(() => {
-    map.fitBounds(bounds, { padding: [30, 30] });
+    // On a phone the sidebar can leave the map only a few pixels wide. fitBounds on a
+    // container smaller than its padding yields a NaN zoom/center, which throws and
+    // unmounts the whole app (blank page). Fit only once the container has room.
+    const tryFit = () => {
+      map.invalidateSize();
+      const size = map.getSize();
+      if (size.x <= FIT_PADDING * 2 || size.y <= FIT_PADDING * 2) return false;
+      map.fitBounds(bounds, { padding: [FIT_PADDING, FIT_PADDING] });
+      return true;
+    };
+    if (tryFit()) return;
+
+    const observer = new ResizeObserver(() => {
+      if (tryFit()) observer.disconnect();
+    });
+    observer.observe(map.getContainer());
+    return () => observer.disconnect();
   }, [map, bounds]);
   return null;
 }

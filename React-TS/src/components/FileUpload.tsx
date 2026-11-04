@@ -20,7 +20,7 @@ import {
 import { DemoVideo } from '@/components/landing/DemoVideo';
 import { AppLogo } from '@/components/icons/AppLogo';
 import { GitHubIcon } from '@/components/icons/GitHubIcon';
-import { cn } from '@/lib/utils';
+import { cn, newId } from '@/lib/utils';
 import { EXAMPLE_PRESETS } from '@/lib/example-presets';
 import { publicUrl } from '@/lib/public-url';
 import type { TransientEvent } from '@/types';
@@ -141,7 +141,7 @@ export function FileUpload() {
       resetSimulation();
       updateSettings(preset.settings);
       for (const evt of preset.events) {
-        addEvent({ ...evt, id: crypto.randomUUID() } as TransientEvent);
+        addEvent({ ...evt, id: newId() } as TransientEvent);
       }
       setShowUpload(false);
       setSidebarMode('transient');

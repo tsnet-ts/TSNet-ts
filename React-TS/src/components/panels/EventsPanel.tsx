@@ -1,3 +1,4 @@
+import { newId } from '@/lib/utils';
 import { useState } from 'react';
 import { useNetworkStore } from '@/store';
 import { useUIStore } from '@/store';
@@ -126,7 +127,7 @@ function EventForm({ elementId, elementName, elementType, onSubmit, onCancel }: 
 
   const handleSubmit = () => {
     const base = {
-      id: crypto.randomUUID(),
+      id: newId(),
       elementId,
       elementName,
     };
