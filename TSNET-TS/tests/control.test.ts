@@ -118,11 +118,13 @@ describe('pumpopening', () => {
   const dt = 0.1;
   const tf = 10;
 
-  it('should return all zeros before opening starts', () => {
+  // Speed 0 would make the pump-curve fit divide by zero, so a stopped pump
+  // runs at the same 0.0001 minimum speed pumpclosing uses.
+  it('should stay at the minimum speed before opening starts', () => {
     const s = pumpopening(dt, tf, [2, 5, 1, 1]);
     const values = s.tolist() as number[];
     for (let i = 0; i < 50; i++) {
-      expect(values[i]).toBeCloseTo(0, 5);
+      expect(values[i]).toBe(0.0001);
     }
   });
 
@@ -136,8 +138,8 @@ describe('pumpopening', () => {
   it('should handle abrupt opening (tc=0)', () => {
     const s = pumpopening(dt, tf, [0, 3, 1, 1]);
     const values = s.tolist() as number[];
-    expect(values[0]).toBeCloseTo(0, 5);
-    expect(values[29]).toBeCloseTo(0, 5);
+    expect(values[0]).toBe(0.0001);
+    expect(values[29]).toBe(0.0001);
     expect(values[31]).toBeCloseTo(1, 5);
   });
 });

@@ -200,7 +200,7 @@ function EventForm({ elementId, elementName, elementType, onSubmit, onCancel }: 
             <NumberField label="Start Time (s)" value={ts} onChange={setTs} />
             <NumberField label="Duration (s)" value={tc} onChange={setTc} />
             <NumberField label="End Open %" value={se} onChange={setSe} step={0.1} />
-            <NumberField label="Constant (m)" value={m} onChange={setM} step={0.5} />
+            <NumberField label="Closing curve exponent" value={m} onChange={setM} step={0.5} />
           </div>
         )}
 

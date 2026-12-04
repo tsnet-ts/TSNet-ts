@@ -58,9 +58,18 @@ export class TransientModel extends WaterNetworkModel {
     }
 
     private _postInit(): void {
-        // assign ID to each links, start from 1.
+        // assign ID to each links, start from 1. Pipes come first (1..num_pipes),
+        // then pumps and valves: the MOC indexes pipe arrays by id - 1 and
+        // treats any id above num_pipes as a pump or valve. EPANET numbers links
+        // in file order, so an .inp with [PUMPS] or [VALVES] before [PIPES]
+        // used to give pipes ids past num_pipes and crash.
         let i = 1;
+        for (const [, pipe] of this.pipes()) {
+            pipe.id = i;
+            i++;
+        }
         for (const [, link] of this.links()) {
+            if (link.link_type === 'Pipe') continue;
             link.id = i;
             i++;
         }
@@ -84,14 +93,11 @@ export class TransientModel extends WaterNetworkModel {
         // calculate the slope and area for each pipe
         for (const [, pipe] of this.pipes()) {
             pipe.area = pipe.diameter ** 2. * Math.PI / 4.;
-            let theta: number;
-            try {
-                theta = Math.sin(Math.atan(pipe.end_node.elevation -
-                    pipe.start_node.elevation) / pipe.length);
-            } catch {
-                theta = 0.0;
-            }
-            pipe.theta = theta;
+            // sine of the pipe slope: sin(atan(dz / L)). (Python TSNet has
+            // sin(atan(dz) / L), which is close to 0 for any long pipe.)
+            const theta = Math.sin(Math.atan((pipe.end_node.elevation -
+                pipe.start_node.elevation) / pipe.length));
+            pipe.theta = Number.isFinite(theta) ? theta : 0.0;
         }
 
         // set operating default value as False
@@ -334,7 +340,7 @@ export class TransientModel extends WaterNetworkModel {
             throw new Error('The name of valve to operate is not associated with a vale');
         }
 
-        if (typeof valve.status === 'object' && valve.status.name === 'Closed') {
+        if (valve.status === LinkStatus.Closed) {
             console.warn(`Valve ${name} is already closed in its initial setting. \
 The initial setting has been changed to open to perform the closure.`);
             valve.status = LinkStatus.Open;
@@ -505,6 +511,10 @@ The initial setting has been changed to open to perform the closure.`);
          */
         const surge_node = this.get_node(name);
         surge_node.tank_flow = 0;
+        // Keep our own copy: the simulation edits tank_shape in place (inserts
+        // the air constant, writes level/flow each step). Using the caller's
+        // array would corrupt it for any later model built from it.
+        shape = [...shape];
         shape.push(0.);
         if (tank_type === 'open') {
             surge_node.transient_node_type = 'SurgeTank';

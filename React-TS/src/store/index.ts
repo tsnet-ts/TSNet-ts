@@ -31,6 +31,12 @@ export const useNetworkStore = create<NetworkState>((set) => ({
 }));
 
 // --- Simulation Store ---
+export type TransientEventUpdate = TransientEvent extends infer E
+  ? E extends TransientEvent
+    ? Partial<E>
+    : never
+  : never;
+
 interface SimulationState {
   events: TransientEvent[];
   settings: SimulationSettings;
@@ -41,7 +47,7 @@ interface SimulationState {
   error: string | null;
   addEvent: (event: TransientEvent) => void;
   removeEvent: (id: string) => void;
-  updateEvent: (id: string, event: Partial<TransientEvent>) => void;
+  updateEvent: (id: string, event: TransientEventUpdate) => void;
   updateSettings: (settings: Partial<SimulationSettings>) => void;
   setStatus: (status: SimulationStatus) => void;
   setProgress: (progress: number, stage?: string) => void;
@@ -75,7 +81,7 @@ export const useSimulationStore = create<SimulationState>((set) => ({
   updateSettings: (updates) =>
     set((s) => ({ settings: { ...s.settings, ...updates } })),
   setStatus: (status) =>
-    set((s) => ({
+    set(() => ({
       status,
       ...(status === 'running' ? { error: null } : {}),
       ...(status === 'idle' ? { progress: 0, progressStage: '' } : {}),

@@ -13,9 +13,6 @@
 
 import type { Pipe } from '../epanet-bridge.ts';
 
-function ensureArray<T>(val: T | T[]): T[] {
-    return Array.isArray(val) ? val : [val];
-}
 
 export function Reynold(V: number, D: number): number {
     /**
@@ -205,6 +202,85 @@ export function cal_Cs(
     return [A1, A2, C1, C2];
 }
 
+/**
+ * Allocation-free version of `cal_Cs` used by the junction solvers on every
+ * time step. Same formulas in the same order, so results are bit-identical;
+ * it only writes into reused scratch buffers instead of building arrays.
+ * Inputs may be a scalar or an array (the old code wrapped scalars in arrays).
+ */
+type Num = number | number[];
+const elem = (x: Num, i: number): number => (Array.isArray(x) ? x[i] : x);
+const lengthOf = (x: Pipe | Pipe[]): number => (Array.isArray(x) ? x.length : 1);
+const pipeAt = (x: Pipe | Pipe[], i: number): Pipe => (Array.isArray(x) ? x[i] : x);
+
+class CsScratch {
+    n1 = 0; n2 = 0;
+    A1 = new Float64Array(8); A2 = new Float64Array(8);
+    C1a = new Float64Array(8); C1b = new Float64Array(8);
+    C2a = new Float64Array(8); C2b = new Float64Array(8);
+    ensure(n: number): void {
+        if (n <= this.A1.length) return;
+        const m = Math.max(n, this.A1.length * 2);
+        this.A1 = new Float64Array(m); this.A2 = new Float64Array(m);
+        this.C1a = new Float64Array(m); this.C1b = new Float64Array(m);
+        this.C2a = new Float64Array(m); this.C2b = new Float64Array(m);
+    }
+}
+const cs = new CsScratch();
+
+function fillSide(
+    link: Pipe | Pipe[], H: Num, V: Num, s: number[], g: number, dt: number,
+    friction: string, dVdx: Num, dVdt: Num,
+    A: Float64Array, Ca: Float64Array, Cb: Float64Array,
+): number {
+    const n = lengthOf(link);
+    for (let i = 0; i < n; i++) {
+        const l = pipeAt(link, i);
+        const D = l.diameter;
+        const a = l.wavev;
+        const Vi = elem(V, i);
+        A[i] = Math.PI * D ** 2. / 4.;
+        const J = cal_friction(friction, l.roughness, D, Vi, l.roughness_height,
+            dt, elem(dVdt, i), elem(dVdx, i), a, g);
+        Ca[i] = s[i] * Vi + g / a * elem(H, i) - s[i] * J + g / a * dt * Vi * l.theta;
+        Cb[i] = g / a;
+    }
+    return n;
+}
+
+function calCsInto(
+    link1: Pipe | Pipe[], link2: Pipe | Pipe[],
+    H1: Num, V1: Num, H2: Num, V2: Num,
+    s1: number[], s2: number[], g: number, dt: number, friction: string,
+    dVdx1: Num, dVdx2: Num, dVdt1: Num, dVdt2: Num,
+): CsScratch {
+    cs.ensure(Math.max(lengthOf(link1), lengthOf(link2)));
+    cs.n1 = fillSide(link1, H1, V1, s1, g, dt, friction, dVdx1, dVdt1, cs.A1, cs.C1a, cs.C1b);
+    cs.n2 = fillSide(link2, H2, V2, s2, g, dt, friction, dVdx2, dVdt2, cs.A2, cs.C2a, cs.C2b);
+    return cs;
+}
+
+/** Same summation order as the old `dot` helper: 0 + a0*b0 + a1*b1 ... */
+function dotN(a: Float64Array, b: Float64Array, n: number): number {
+    let sum = 0;
+    for (let i = 0; i < n; i++) sum += a[i] * b[i];
+    return sum;
+}
+
+/** -C2a[i] + C2b[i]*HP (pipe start) or C1a[i] - C1b[i]*HP (pipe end); scalar when one pipe. */
+function velocities(nn: number, c: CsScratch, HP: number): number | number[] {
+    if (nn === 0) {
+        if (c.n2 === 1) return -c.C2a[0] + c.C2b[0] * HP;
+        const out = new Array<number>(c.n2);
+        for (let i = 0; i < c.n2; i++) out[i] = -c.C2a[i] + c.C2b[i] * HP;
+        return out;
+    }
+    if (c.n1 === 1) return c.C1a[0] - c.C1b[0] * HP;
+    const out = new Array<number>(c.n1);
+    for (let i = 0; i < c.n1; i++) out[i] = c.C1a[i] - c.C1b[i] * HP;
+    return out;
+}
+
 /** Write interior nodes of an unsteady pipe into Hout/Vout. Endpoints are left unchanged. */
 export function inner_node_unsteady_into(
     link: Pipe, H0: number[], V0: number[], dt: number, g: number,
@@ -371,25 +447,13 @@ export function valve_node(
      * Inline valve node MOC calculation
      */
 
-    const link1Arr = ensureArray(link1);
-    const V1Arr = ensureArray(V1);
-    const H1Arr = ensureArray(H1);
-    const dVdx1Arr = ensureArray(dVdx1);
-    const dVdt1Arr = ensureArray(dVdt1);
-
-    const link2Arr = ensureArray(link2);
-    const V2Arr = ensureArray(V2);
-    const H2Arr = ensureArray(H2);
-    const dVdx2Arr = ensureArray(dVdx2);
-    const dVdt2Arr = ensureArray(dVdt2);
-
-    const [A1, A2, C1, C2] = cal_Cs(link1Arr, link2Arr, H1Arr, V1Arr, H2Arr, V2Arr, s1, s2, g, dt,
-        friction, dVdx1Arr, dVdx2Arr, dVdt1Arr, dVdt2Arr);
+    const c = calCsInto(link1, link2, H1, V1, H2, V2, s1, s2, g, dt,
+        friction, dVdx1, dVdx2, dVdt1, dVdt2);
 
     // parameters of the quadratic polynomial
     let aq = 1;
-    let bq = 2 * g * KL_inv * (A2[0] / A1[0] / C1[0][1] + 1 / C2[0][1]);
-    let cq = 2 * g * KL_inv * (C2[0][0] / C2[0][1] - C1[0][0] / C1[0][1]);
+    let bq = 2 * g * KL_inv * (c.A2[0] / c.A1[0] / c.C1b[0] + 1 / c.C2b[0]);
+    let cq = 2 * g * KL_inv * (c.C2a[0] / c.C2b[0] - c.C1a[0] / c.C1b[0]);
 
     // solve the quadratic equation
     let delta = bq ** 2 - 4 * aq * cq;
@@ -408,16 +472,16 @@ export function valve_node(
     if (VP >= 0) { // positive flow
         if (nn === 0) {  // pipe start
             VP = VP;
-            HP = (C2[0][0] + VP) / C2[0][1];
+            HP = (c.C2a[0] + VP) / c.C2b[0];
         } else {        // pipe end
-            VP = VP * A2[0] / A1[0];
-            HP = (C1[0][0] - VP) / C1[0][1];
+            VP = VP * c.A2[0] / c.A1[0];
+            HP = (c.C1a[0] - VP) / c.C1b[0];
         }
     } else { // reverse flow
         // reconstruct the quadratic equation
         aq = 1;
-        bq = 2 * g * KL_inv * (-A1[0] / A2[0] / C2[0][1] - 1 / C1[0][1]);
-        cq = 2 * g * KL_inv * (-C2[0][0] / C2[0][1] + C1[0][0] / C1[0][1]);
+        bq = 2 * g * KL_inv * (-c.A1[0] / c.A2[0] / c.C2b[0] - 1 / c.C1b[0]);
+        cq = 2 * g * KL_inv * (-c.C2a[0] / c.C2b[0] + c.C1a[0] / c.C1b[0]);
 
         // solve the quadratic equation
         delta = bq ** 2 - 4 * aq * cq;
@@ -432,11 +496,11 @@ export function valve_node(
         }
 
         if (nn === 0) {  // pipe start
-            VP = VP * A1[0] / A2[0];
-            HP = (C2[0][0] + VP) / C2[0][1];
+            VP = VP * c.A1[0] / c.A2[0];
+            HP = (c.C2a[0] + VP) / c.C2b[0];
         } else {        // pipe end
             VP = VP;
-            HP = (C1[0][0] - VP) / C1[0][1];
+            HP = (c.C1a[0] - VP) / c.C1b[0];
         }
     }
     return [HP!, VP];
@@ -456,30 +520,18 @@ export function pump_node(
      * Inline pump node MOC calculation
      */
 
-    const link1Arr = ensureArray(link1);
-    const V1Arr = ensureArray(V1);
-    const H1Arr = ensureArray(H1);
-    const dVdx1Arr = ensureArray(dVdx1);
-    const dVdt1Arr = ensureArray(dVdt1);
-
-    const link2Arr = ensureArray(link2);
-    const V2Arr = ensureArray(V2);
-    const H2Arr = ensureArray(H2);
-    const dVdx2Arr = ensureArray(dVdx2);
-    const dVdt2Arr = ensureArray(dVdt2);
-
-    const [A1, A2, C1, C2] = cal_Cs(link1Arr, link2Arr, H1Arr, V1Arr, H2Arr, V2Arr, s1, s2, g, dt,
-        friction, dVdx1Arr, dVdx2Arr, dVdt1Arr, dVdt2Arr);
+    const c = calCsInto(link1, link2, H1, V1, H2, V2, s1, s2, g, dt,
+        friction, dVdx1, dVdx2, dVdt1, dVdt2);
 
     // pump power function
     let [ap, bp, cp] = pumpc[0];
-    ap = ap * A1[0] ** 2.;
-    bp = bp * A1[0];
+    ap = ap * c.A1[0] ** 2.;
+    bp = bp * c.A1[0];
 
     // parameters of the quadratic polynomial
     const aq = 1;
-    const bq = 1 / ap * (bp - 1 / C1[0][1] - A1[0] / C2[0][1] / A2[0]);
-    const cq = 1 / ap * (-C2[0][0] / C2[0][1] + C1[0][0] / C1[0][1] + cp);
+    const bq = 1 / ap * (bp - 1 / c.C1b[0] - c.A1[0] / c.C2b[0] / c.A2[0]);
+    const cq = 1 / ap * (-c.C2a[0] / c.C2b[0] + c.C1a[0] / c.C1b[0] + cp);
 
     // solve the quadratic equation
     const delta = bq ** 2. - 4. * aq * cq;
@@ -499,19 +551,19 @@ export function pump_node(
 
     if (VP > 0 && hp >= 0) { // positive flow & positive head gain
         if (nn === 0) {  // pipe start
-            VP = VP * A1[0] / A2[0];
-            HP = (C2[0][0] + VP) / C2[0][1];
+            VP = VP * c.A1[0] / c.A2[0];
+            HP = (c.C2a[0] + VP) / c.C2b[0];
         } else {        // pipe end
             VP = VP;
-            HP = (C1[0][0] - VP) / C1[0][1];
+            HP = (c.C1a[0] - VP) / c.C1b[0];
         }
     } else if (VP < 0) {
         console.warn("Reverse flow stopped by check valve!");
         VP = 0;
         if (nn === 0) {  // pipe start
-            HP = (C2[0][0] + VP) / C2[0][1];
+            HP = (c.C2a[0] + VP) / c.C2b[0];
         } else {
-            HP = (C1[0][0] - VP) / C1[0][1];
+            HP = (c.C1a[0] - VP) / c.C1b[0];
         }
     } else { // positive flow and negative head gain
         console.warn("Negative head gain activates by-pass!");
@@ -519,15 +571,15 @@ export function pump_node(
         // suction or discharge side?
         if (pumpc[1] === "s") { // suction side
             if (nn === 0) {  // pipe start
-                HP = (C2[0][0] + VP) / C2[0][1];
+                HP = (c.C2a[0] + VP) / c.C2b[0];
             } else {
-                HP = (C1[0][0] - VP) / C1[0][1];
+                HP = (c.C1a[0] - VP) / c.C1b[0];
             }
         } else {
             if (nn === 0) {  // pipe start
-                HP = (C1[0][0] - VP) / C1[0][1] + hp_bypass;
+                HP = (c.C1a[0] - VP) / c.C1b[0] + hp_bypass;
             } else {
-                HP = (C2[0][0] + VP) / C2[0][1] + hp_bypass;
+                HP = (c.C2a[0] + VP) / c.C2b[0] + hp_bypass;
             }
         }
     }
@@ -549,24 +601,18 @@ export function source_pump(
     const pumpc = pump[1];
     const Hsump = pump[0];
 
-    const link2Arr = ensureArray(link2);
-    const V2Arr = ensureArray(V2);
-    const H2Arr = ensureArray(H2);
-    const dVdx2Arr = ensureArray(dVdx2);
-    const dVdt2Arr = ensureArray(dVdt2);
-
-    const [, A2, , C2] = cal_Cs(link2Arr, link2Arr, H2Arr, V2Arr, H2Arr, V2Arr, s2, s2, g, dt,
-        friction, dVdx2Arr, dVdx2Arr, dVdt2Arr, dVdt2Arr);
+    const c = calCsInto(link2, link2, H2, V2, H2, V2, s2, s2, g, dt,
+        friction, dVdx2, dVdx2, dVdt2, dVdt2);
 
     // pump power function
     let [ap, bp, cp] = pumpc;
-    ap = ap * A2[0] ** 2.;
-    bp = bp * A2[0];
+    ap = ap * c.A2[0] ** 2.;
+    bp = bp * c.A2[0];
 
     // parameters of the quadratic polynomial
-    const aq = ap * C2[0][1] ** 2.;
-    const bq = bp * C2[0][1] - 2. * ap * C2[0][0] * C2[0][1] - 1;
-    const cq = ap * C2[0][0] ** 2. - bp * C2[0][0] + Hsump + cp;
+    const aq = ap * c.C2b[0] ** 2.;
+    const bq = bp * c.C2b[0] - 2. * ap * c.C2a[0] * c.C2b[0] - 1;
+    const cq = ap * c.C2a[0] ** 2. - bp * c.C2a[0] + Hsump + cp;
 
     // solve the quadratic equation
     const delta = bq ** 2. - 4. * aq * cq;
@@ -583,16 +629,16 @@ export function source_pump(
     }
 
     if (HP! > Hsump) {
-        VP = -C2[0][0] + C2[0][1] * HP!;
+        VP = -c.C2a[0] + c.C2b[0] * HP!;
     } else {
         HP = Hsump;
-        VP = -C2[0][0] + C2[0][1] * HP;
+        VP = -c.C2a[0] + c.C2b[0] * HP;
     }
 
     if (VP <= 0) { // positive flow
         console.warn("Reverse flow stopped by check valve!");
         VP = 0;
-        HP = (C2[0][0] + VP) / C2[0][1];
+        HP = (c.C2a[0] + VP) / c.C2b[0];
     }
 
     return [HP!, VP!];
@@ -700,23 +746,11 @@ export function add_leakage(
      * Leakage Node MOC calculation
      */
 
-    const link1Arr = ensureArray(link1);
-    const V1Arr = ensureArray(V1);
-    const H1Arr = ensureArray(H1);
-    const dVdx1Arr = ensureArray(dVdx1);
-    const dVdt1Arr = ensureArray(dVdt1);
+    const c = calCsInto(link1, link2, H1, V1, H2, V2, s1, s2, g, dt,
+        friction, dVdx1, dVdx2, dVdt1, dVdt2);
 
-    const link2Arr = ensureArray(link2);
-    const V2Arr = ensureArray(V2);
-    const H2Arr = ensureArray(H2);
-    const dVdx2Arr = ensureArray(dVdx2);
-    const dVdt2Arr = ensureArray(dVdt2);
-
-    const [A1, A2, C1, C2] = cal_Cs(link1Arr, link2Arr, H1Arr, V1Arr, H2Arr, V2Arr, s1, s2, g, dt,
-        friction, dVdx1Arr, dVdx2Arr, dVdt1Arr, dVdt2Arr);
-
-    const a_val = dot(C1.map(c => c[0]), A1) + dot(C2.map(c => c[0]), A2);
-    const b_val = dot(C1.map(c => c[1]), A1) + (1 - block_per) * dot(C2.map(c => c[1]), A2);
+    const a_val = dotN(c.C1a, c.A1, c.n1) + dotN(c.C2a, c.A2, c.n2);
+    const b_val = dotN(c.C1b, c.A1, c.n1) + (1 - block_per) * dotN(c.C2b, c.A2, c.n2);
     // parameters of the quadratic polynomial
     const a1 = b_val ** 2;
     const b1 = -2 * a_val * b_val - emitter_coef ** 2.;
@@ -734,14 +768,7 @@ export function add_leakage(
         console.warn('Error: The quadratic equation has no real solution (leakage)');
     }
 
-    let VP: number | number[];
-    if (nn === 0) {  // pipe start
-        VP = C2.map((c, i) => -c[0] + c[1] * HP!);
-        if (VP.length === 1) VP = VP[0];
-    } else {        // pipe end
-        VP = C1.map((c, i) => c[0] - c[1] * HP!);
-        if (VP.length === 1) VP = VP[0];
-    }
+    const VP = velocities(nn, c, HP!);
     return [HP!, VP];
 }
 
@@ -759,37 +786,21 @@ export function surge_tank(
      * Surge tank node MOC calculation
      */
 
-    const link1Arr = ensureArray(link1);
-    const V1Arr = ensureArray(V1);
-    const H1Arr = ensureArray(H1);
-    const dVdx1Arr = ensureArray(dVdx1);
-    const dVdt1Arr = ensureArray(dVdt1);
-
-    const link2Arr = ensureArray(link2);
-    const V2Arr = ensureArray(V2);
-    const H2Arr = ensureArray(H2);
-    const dVdx2Arr = ensureArray(dVdx2);
-    const dVdt2Arr = ensureArray(dVdt2);
-
-    const [A1, A2, C1, C2] = cal_Cs(link1Arr, link2Arr, H1Arr, V1Arr, H2Arr, V2Arr, s1, s2, g, dt,
-        friction, dVdx1Arr, dVdx2Arr, dVdt1Arr, dVdt2Arr);
+    const c = calCsInto(link1, link2, H1, V1, H2, V2, s1, s2, g, dt,
+        friction, dVdx1, dVdx2, dVdt1, dVdt2);
 
     const [As, z, Qs] = tank;
     const at = 2. * As / dt;
 
-    const HP = (dot(C1.map(c => c[0]), A1) + dot(C2.map(c => c[0]), A2) + at * z + Qs) /
-        (dot(C1.map(c => c[1]), A1) + dot(C2.map(c => c[1]), A2) + at);
+    const HP = (dotN(c.C1a, c.A1, c.n1) + dotN(c.C2a, c.A2, c.n2) + at * z + Qs) /
+        (dotN(c.C1b, c.A1, c.n1) + dotN(c.C2b, c.A2, c.n2) + at);
 
-    const VP2 = C2.map((c) => -c[0] + c[1] * HP);
-    const VP1 = C1.map((c) => c[0] - c[1] * HP);
-    const QPs = dot(VP1, A1) - dot(VP2, A2);
-
-    let VP: number | number[];
-    if (nn === 0) {  // pipe start
-        VP = VP2.length === 1 ? VP2[0] : VP2;
-    } else {        // pipe end
-        VP = VP1.length === 1 ? VP1[0] : VP1;
-    }
+    let q1 = 0;
+    for (let i = 0; i < c.n1; i++) q1 += (c.C1a[i] - c.C1b[i] * HP) * c.A1[i];
+    let q2 = 0;
+    for (let i = 0; i < c.n2; i++) q2 += (-c.C2a[i] + c.C2b[i] * HP) * c.A2[i];
+    const QPs = q1 - q2;
+    const VP = velocities(nn, c, HP);
     return [HP, VP, QPs];
 }
 
@@ -807,20 +818,8 @@ export function air_chamber(
      * Air chamber node MOC calculation
      */
 
-    const link1Arr = ensureArray(link1);
-    const V1Arr = ensureArray(V1);
-    const H1Arr = ensureArray(H1);
-    const dVdx1Arr = ensureArray(dVdx1);
-    const dVdt1Arr = ensureArray(dVdt1);
-
-    const link2Arr = ensureArray(link2);
-    const V2Arr = ensureArray(V2);
-    const H2Arr = ensureArray(H2);
-    const dVdx2Arr = ensureArray(dVdx2);
-    const dVdt2Arr = ensureArray(dVdt2);
-
-    const [A1, A2, C1, C2] = cal_Cs(link1Arr, link2Arr, H1Arr, V1Arr, H2Arr, V2Arr, s1, s2, g, dt,
-        friction, dVdx1Arr, dVdx2Arr, dVdt1Arr, dVdt2Arr);
+    const c = calCsInto(link1, link2, H1, V1, H2, V2, s1, s2, g, dt,
+        friction, dVdx1, dVdx2, dVdt1, dVdt2);
 
     // parameters
     const Hb = 10.3; // barometric pressure head
@@ -829,8 +828,8 @@ export function air_chamber(
     const at = 2. * As / dt;
     const Va = (ht - z) * As;  // air volume at last time step
     const Cor = 0;
-    const a_val = dot(C1.map(c => c[0]), A1) + dot(C2.map(c => c[0]), A2);
-    const b_val = dot(C1.map(c => c[1]), A1) + dot(C2.map(c => c[1]), A2);
+    const a_val = dotN(c.C1a, c.A1, c.n1) + dotN(c.C2a, c.A2, c.n2);
+    const b_val = dotN(c.C1b, c.A1, c.n1) + dotN(c.C2b, c.A2, c.n2);
 
     function tank_flow(QPs: number): number {
         return (((a_val - QPs) / b_val + Hb - z - (Qs + QPs) / at - Cor * QPs * Math.abs(QPs))
@@ -856,23 +855,7 @@ export function air_chamber(
 
     const zp = z + (Qs + QPs) / at;
     const HP = (a_val - QPs) / b_val;
-    const VP2 = C2.map(c => -c[0] + c[1] * HP);
-    const VP1 = C1.map(c => c[0] - c[1] * HP);
-
-    let VP: number | number[];
-    if (nn === 0) {  // pipe start
-        VP = VP2.length === 1 ? VP2[0] : VP2;
-    } else {        // pipe end
-        VP = VP1.length === 1 ? VP1[0] : VP1;
-    }
+    const VP = velocities(nn, c, HP);
     return [HP, VP, QPs, zp];
 }
 
-// Helper: dot product of two arrays
-function dot(a: number[], b: number[]): number {
-    let sum = 0;
-    for (let i = 0; i < a.length; i++) {
-        sum += a[i] * b[i];
-    }
-    return sum;
-}

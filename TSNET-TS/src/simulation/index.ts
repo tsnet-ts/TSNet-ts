@@ -3,7 +3,8 @@
  * transient simulation using the Method of Characteristics.
  */
 
-export { MOCSimulator } from './main.ts';
+export { MOCSimulator, setMocEngine, getMocEngine, type MocEngine } from './main.ts';
+export { MOCSimulatorFlat } from './moc-flat.ts';
 export { Initializer } from './initialize.ts';
 export { inner_pipe, left_boundary, right_boundary } from './single.ts';
 export {
@@ -20,3 +21,9 @@ export {
     surge_tank,
     air_chamber
 } from './solver.ts';
+export {
+    MOCSimulatorParallel, serveMocWorker, terminateMocWorkers, lastParallelRun, sharedMemoryAvailable,
+    defaultThreadCount, partitionPipes, MIN_PARALLEL_WORK,
+    type ParallelOptions, type ParallelRunInfo, type WorkerLike,
+} from './parallel.ts';
+export * from './gpu/index.ts';

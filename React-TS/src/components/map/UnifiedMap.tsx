@@ -128,6 +128,10 @@ export function UnifiedMap() {
                 ? `https://basemaps.cartocdn.com/rastertiles/light_all/{z}/{x}/{y}{r}.png?key=${encodeURIComponent(cartoKey)}`
                 : 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png'
             }
+            // Load tiles with CORS. The page is cross-origin isolated
+            // (COEP: require-corp, for multi-threaded runs), which blocks
+            // plain cross-origin images. OSM and Carto allow CORS.
+            crossOrigin=""
           />
         )}
 

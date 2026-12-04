@@ -7,7 +7,7 @@ import { Card, CardContent } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { Separator } from '@/components/ui/separator';
-import { getNetworkIcon } from '@/components/icons/network-elements';
+import { NetworkElementIcon } from '@/components/icons/network-elements';
 import { cn } from '@/lib/utils';
 import type { NetworkLink, NetworkNode } from '@/types';
 
@@ -109,7 +109,7 @@ export function NetworkPanel() {
               {selectedNode && selectedNode.type === selectedElementType && (
                 <>
                   <div className="flex items-center gap-2">
-                    {(() => { const Icon = getNetworkIcon(selectedNode.type); return <Icon size={16} />; })()}
+                    <NetworkElementIcon type={selectedNode.type} size={16} />
                     <span className="font-medium text-sm">{selectedNode.name}</span>
                     <Badge variant="secondary">{selectedNode.type}</Badge>
                   </div>
@@ -138,7 +138,7 @@ export function NetworkPanel() {
               {selectedLink && selectedLink.type === selectedElementType && (
                 <>
                   <div className="flex items-center gap-2">
-                    {(() => { const Icon = getNetworkIcon(selectedLink.type); return <Icon size={16} />; })()}
+                    <NetworkElementIcon type={selectedLink.type} size={16} />
                     <span className="font-medium text-sm">{selectedLink.name}</span>
                     <Badge variant="secondary">{selectedLink.type}</Badge>
                   </div>
@@ -254,7 +254,6 @@ function ElementSearch() {
       ) : (
         <div className="max-h-56 overflow-auto rounded-md border">
           {visible.map((el) => {
-            const Icon = getNetworkIcon(el.type);
             const isSelected = el.id === selectedElementId && el.type === selectedElementType;
             return (
               <button
@@ -270,7 +269,7 @@ function ElementSearch() {
                   zoomToElement(el.id);
                 }}
               >
-                <Icon size={14} />
+                <NetworkElementIcon type={el.type} size={14} />
                 <span className="font-medium truncate">{el.name}</span>
                 <Badge variant="secondary" className="ml-auto">{el.type}</Badge>
               </button>
@@ -296,10 +295,9 @@ function AttrRow({ label, value, unit }: { label: string; value?: string | numbe
 }
 
 function StatCard({ label, value, icon }: { label: string; value: number; icon: string }) {
-  const Icon = getNetworkIcon(icon as NetworkNode['type'] | NetworkLink['type']);
   return (
     <div className="flex items-center gap-2 rounded-lg border p-2.5 bg-card">
-      <Icon size={14} />
+      <NetworkElementIcon type={icon as NetworkNode['type'] | NetworkLink['type']} size={14} />
       <span className="text-xs text-muted-foreground">{label}</span>
       <span className="ml-auto text-sm font-semibold">{value}</span>
     </div>

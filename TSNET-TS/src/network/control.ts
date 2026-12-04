@@ -134,21 +134,22 @@ export function pumpclosing(dt: number, tf: number, pump_op: number[]): np.NDArr
 
     // gradual closure
     if (tc !== 0) {
-        s = np.array(Array.from({ length: tn }, (_, i) => (1 - (i * dt - ts) / tc) ** m));
+        // Clamp the elapsed fraction to [0, 1] before the power: past tc,
+        // (1 - t) is negative, so (1 - t) ** m turned the pump back on for
+        // even m (2: speed 0.25 at 1.5 tc) and gave NaN for fractional m.
+        s = np.array(Array.from({ length: tn }, (_, i) => {
+            const t = Math.min(Math.max((i * dt - ts) / tc, 0), 1);
+            return (1 - t) ** m;
+        }));
         s = np.where(np.greater(s, 1), np.full_like(s, 1), s) as np.NDArray;
         s = np.where(np.less(s, se), np.full_like(s, se), s) as np.NDArray;
     }
-
-    // abrupt closure
-    if (tc === 0) {
-        let t = np.array(Array.from({ length: tn }, (_, i) => (i * dt - ts) / tc));
-        t = np.where(np.greater(t, 1), np.full_like(t, 1), t) as np.NDArray;
-        t = np.where(np.less(t, 0), np.full_like(t, 0), t) as np.NDArray;
-        s = np.array(Array.from({ length: tn }, (_, i) => 1 - (1 - se) * (t.get([i]) as number) ** m));
-        s = np.where(np.greater(s, 1), np.full_like(s, 1), s) as np.NDArray;
-        s = np.where(np.less(s, se), np.full_like(s, se), s) as np.NDArray;
+    // abrupt closure: full speed up to ts, then se. (Dividing by tc = 0 gave
+    // 0/0 = NaN at the step where t equals ts.)
+    else {
+        s = np.array(Array.from({ length: tn }, (_, i) => (i * dt <= ts ? 1 : se)));
     }
-    return s!;
+    return s;
 }
 
 export function pumpopening(dt: number, tf: number, pump_op: number[]): np.NDArray {
@@ -194,8 +195,16 @@ export function pumpopening(dt: number, tf: number, pump_op: number[]): np.NDArr
         s = np.where(np.less(s, 0), np.full_like(s, 0), s) as np.NDArray;
         s = np.where(np.greater(s, se), np.full_like(s, se), s) as np.NDArray;
     }
-    return s!;
+    // A pump at speed 0 scales all three curve points to (0, 0), so the
+    // parabola fit divides by zero and the whole run turns NaN. Keep the same
+    // tiny minimum speed pumpclosing uses; the pump's check valve stops any
+    // reverse flow while it is (almost) stopped.
+    s = np.where(np.less(s, PUMP_MIN_SPEED), np.full_like(s, PUMP_MIN_SPEED), s) as np.NDArray;
+    return s;
 }
+
+/** Lowest relative pump speed used in the MOC, to keep the curve fit finite. */
+const PUMP_MIN_SPEED = 0.0001;
 
 export function burstsetting(dt: number, tf: number, ts: number, tc: number, final_burst_coeff: number): np.NDArray {
     /**
@@ -253,7 +262,9 @@ export function demandpulse(dt: number, tf: number, tc: number, ts: number, tp: 
      */
 
     const tn = Math.floor(tf / dt);
-    const x = np.linspace(0, tf, tn);
+    // Step times i * dt, like every other control curve. (linspace(0, tf, tn)
+    // spaced them tf / (tn - 1) apart, so the pulse drifted from the steps.)
+    const x = np.array(Array.from({ length: tn }, (_, i) => i * dt));
     const t_change = tp;
     const stay = tc - 2 * tp;
     let pulse_mul: np.NDArray;

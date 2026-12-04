@@ -48,7 +48,7 @@ See the [`examples/`](./examples/) directory for more scenarios (pump shutdown, 
 | Module | Exports |
 |--------|---------|
 | `network` | `TransientModel`, topology, discretization, control events |
-| `simulation` | `Initializer`, `MOCSimulator`, boundary/node solvers |
+| `simulation` | `Initializer`, `MOCSimulator`, `MOCSimulatorParallel` (CPU threads), `MOCSimulatorGPU` (WebGPU), boundary/node solvers |
 | `postprocessing` | Time-history and change-point detection |
 | `utils` | Valve curves, memoization, numeric helpers |
 | `epanet-bridge` | WNTR-like wrapper around epanet-js |
@@ -83,6 +83,27 @@ npm run build      # Compile TypeScript to dist/
 npm run typecheck  # Type-check without emitting
 npm test           # Run Vitest tests
 npm run dev        # Watch mode build
+```
+
+### GPU engine (WebGPU)
+
+`MOCSimulatorGPU(tm, friction, { precision: 'f32' | 'df64' })` runs the MOC
+time loop on the GPU. `f32` is fastest (heads within a few cm of the CPU);
+`df64` emulates 64-bit floats for all of the maths (friction factors and the
+air-chamber solve included) and matches the CPU to well under 1 mm.
+`gpuMocSupport()` says whether this device can run it.
+
+**The GPU kernels are a second copy of the CPU maths.** Any change to a MOC
+formula in `src/simulation/solver.ts` (or the boundary dispatch in
+`single.ts` / `moc-step.ts`) must also be made in
+`src/simulation/gpu/moc.wgsl.ts`; each WGSL function names the TS function it
+mirrors. `tests/moc-gpu.test.ts` checks the GPU against every golden result
+(each key of `tests/fixtures/moc-golden.json` and the moc-parity samples) and
+fails when they drift. It needs WebGPU in Node (the `webgpu` package and a
+Vulkan driver such as Mesa lavapipe) and runs under Node, not Bun:
+
+```bash
+GPU_TESTS=1 node ../node_modules/vitest/vitest.mjs run tests/moc-gpu.test.ts
 ```
 
 ### Run an example

@@ -67,6 +67,16 @@ export function Toolbar() {
             <Badge variant="secondary" className="hidden lg:inline-flex bg-emerald-50 text-emerald-700 border-emerald-200">
               Simulation Complete
             </Badge>
+            {results.notice && (
+              <Badge
+                variant="secondary"
+                className="bg-amber-50 text-amber-800 border-amber-200 cursor-help"
+                title={results.notice}
+                aria-label={results.notice}
+              >
+                Check low pressures
+              </Badge>
+            )}
             <Button
               variant="outline"
               size="sm"

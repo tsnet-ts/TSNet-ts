@@ -1,7 +1,14 @@
-import { TransientModel, Initializer, MOCSimulator } from '@tsnet-ts/ts-net';
+import {
+  TransientModel, Initializer, MOCSimulatorParallel, lastParallelRun, sharedMemoryAvailable,
+  MOCSimulatorGPU, lastGpuRun, gpuMocSupport, mocWorkSize, MIN_GPU_POINTS,
+} from '@tsnet-ts/ts-net';
 import type { Pipe } from '@tsnet-ts/ts-net';
+import { autoThreadCount } from '@/lib/thread-count';
+import type { ComputeChoice } from '@/lib/compute-preference';
 
 const LOG_PREFIX = '[TSNet Debug]';
+
+export type { ComputeChoice };
 
 function debug(stage: string, detail?: Record<string, unknown> | string): void {
   const payload = typeof detail === 'string' ? { message: detail } : detail;
@@ -76,6 +83,10 @@ export interface WorkerSimulationInput {
     dt: number | null;
     frictionModel: 'steady' | 'quasi-steady' | 'unsteady';
     demandModel?: 'DD' | 'PDD';
+    /** Threads for the MOC run: 'auto' or a count the user picked. */
+    threads?: 'auto' | number;
+    /** Where the MOC loop runs; GPU choices fall back to the CPU when unavailable. */
+    compute?: ComputeChoice;
   };
 }
 
@@ -120,6 +131,8 @@ export interface WorkerSimulationResults {
     startFlow: Float32Array;
     endFlow: Float32Array;
   }>;
+  /** A caution about accuracy to show with the results. */
+  notice?: string;
 }
 
 function logModelStats(tm: TransientModel, label: string, extra?: Record<string, unknown>): void {
@@ -142,7 +155,8 @@ function logModelStats(tm: TransientModel, label: string, extra?: Record<string,
     if (pipe.length < minPipeLength) minPipeLength = pipe.length;
     if (pipe.length > maxPipeLength) maxPipeLength = pipe.length;
   }
-  for (const [, _node] of tm.nodes()) {
+  for (const _ of tm.nodes()) {
+    void _;
     nodeCount++;
   }
 
@@ -165,14 +179,8 @@ function logModelStats(tm: TransientModel, label: string, extra?: Record<string,
   });
 }
 
-async function run(input: WorkerSimulationInput): Promise<WorkerSimulationResults> {
-  debug('run — input summary', {
-    inpBytes: input.inpContent.length,
-    eventCount: input.events.length,
-    events: input.events.map((e) => ({ type: e.type, element: e.elementName })),
-    settings: input.settings,
-  });
-
+/** Load the .inp, apply settings and events, and run the steady state. */
+async function buildModel(input: WorkerSimulationInput): Promise<TransientModel> {
   postProgress(5, 'Loading EPANET model...');
 
   let tm = await runStage('createFromContent', () =>
@@ -220,9 +228,19 @@ async function run(input: WorkerSimulationInput): Promise<WorkerSimulationResult
           tm.add_demand_pulse(event.elementName, [event.tc, event.ts, event.tp, event.dp]);
           break;
         case 'surge-tank': {
+          // A closed tank needs its height and starting water level; a missing
+          // value used to reach the solver as undefined and give NaN.
+          if (event.tankType !== 'open') {
+            const { height, waterLevel } = event;
+            if (!(typeof height === 'number' && height > 0) ||
+                !(typeof waterLevel === 'number' && waterLevel > 0 && waterLevel < height)) {
+              throw new Error(`Closed surge tank at ${event.elementName} needs a tank height above 0 ` +
+                `and a starting water level between 0 and the tank height.`);
+            }
+          }
           const shape = event.tankType === 'open'
             ? [event.area]
-            : [event.area, event.height!, event.waterLevel!];
+            : [event.area, event.height as number, event.waterLevel as number];
           tm.add_surge_tank(event.elementName, shape, event.tankType);
           break;
         }
@@ -237,15 +255,124 @@ async function run(input: WorkerSimulationInput): Promise<WorkerSimulationResult
     Initializer(tm, 0, input.settings.demandModel === 'PDD' ? 'PDD' : 'DD')
   );
   logModelStats(tm, 'after Initializer');
+  return tm;
+}
+
+type GpuPick = { precision: 'f32' | 'df64' } | { reason: string | null };
+
+/**
+ * Which engine runs the MOC loop. 'cpu' never asks for the GPU; 'auto' uses
+ * GPU f32 only on networks big enough to gain from it; 'gpu-*' use the GPU
+ * whenever it works. The reason says why the CPU is used instead.
+ */
+async function pickGpu(compute: ComputeChoice, tm: TransientModel): Promise<GpuPick> {
+  if (compute === 'cpu') return { reason: null };
+  const precision = compute === 'gpu-df64' ? 'df64' : 'f32';
+  if (compute === 'auto') {
+    const { points } = mocWorkSize(tm);
+    if (points < MIN_GPU_POINTS) return { reason: `network too small for the GPU (${points} < ${MIN_GPU_POINTS} grid points)` };
+  }
+  // the first 64-bit check on a device compiles a small test shader
+  postProgress(40, 'Checking the GPU...');
+  const s = await gpuMocSupport({ precision });
+  return s.ok ? { precision } : { reason: s.reason };
+}
+
+async function run(input: WorkerSimulationInput): Promise<WorkerSimulationResults> {
+  debug('run — input summary', {
+    inpBytes: input.inpContent.length,
+    eventCount: input.events.length,
+    events: input.events.map((e) => ({ type: e.type, element: e.elementName })),
+    settings: input.settings,
+  });
+
+  let tm = await buildModel(input);
 
   postProgress(40, 'Running MOC simulation...');
+  const onProgress = (mocPercent: number) => {
+    postProgress(40 + Math.floor(mocPercent * 0.5), 'Running MOC simulation...');
+  };
 
+  const compute = input.settings.compute ?? 'auto';
+  const pick = await pickGpu(compute, tm);
+  let fallback = 'reason' in pick ? pick.reason : null;
+  if ('precision' in pick) {
+    const t0 = performance.now();
+    debug('MOCSimulatorGPU — start', { precision: pick.precision });
+    try {
+      // Shaders compile once per page load for each precision, friction model
+      // and mix of boundary types; later runs reuse them.
+      const onStage = (stage: 'compiling' | 'running') => {
+        postProgress(40, stage === 'compiling'
+          ? 'Compiling GPU shaders (first run only)...'
+          : 'Running MOC simulation...');
+      };
+      tm = await MOCSimulatorGPU(tm, input.settings.frictionModel, { precision: pick.precision, onProgress, onStage });
+      debug('MOC engine', {
+        engine: `gpu-${pick.precision}`, elapsedMs: Math.round(performance.now() - t0), compute, ...lastGpuRun(),
+      });
+      const result = extractResults(tm);
+      if (pick.precision === 'f32') result.notice = lowPressureNotice(tm);
+      return result;
+    } catch (err) {
+      // The failed run changed the model, so the CPU starts again from the .inp.
+      fallback = `GPU run failed: ${err instanceof Error ? err.message : String(err)}`;
+      debug('MOCSimulatorGPU — FAILED', { elapsedMs: Math.round(performance.now() - t0), error: fallback });
+      tm = await buildModel(input);
+    }
+  }
+  postProgress(40, 'Running MOC simulation...');
+
+  // 'auto': the app's default count, and small networks stay on one thread.
+  // A number the user picked is used as given (the engine still needs
+  // shared memory, and never uses more threads than there are pipes).
+  const choice = input.settings.threads ?? 'auto';
+  const picked = typeof choice === 'number' && Number.isInteger(choice) && choice >= 1;
+  const threads = picked ? choice : autoThreadCount();
   tm = await runStage('MOCSimulator', () =>
-    MOCSimulator(tm, 'results', input.settings.frictionModel, (mocPercent) => {
-      postProgress(40 + Math.floor(mocPercent * 0.5), 'Running MOC simulation...');
+    MOCSimulatorParallel(tm, input.settings.frictionModel, {
+      threads,
+      minWork: picked ? 0 : undefined,
+      createWorker: () => new Worker(new URL('./moc-compute-worker.ts', import.meta.url), { type: 'module' }),
+      onProgress,
     })
   );
+  debug('MOC engine', { engine: 'cpu', fallbackReason: fallback, compute });
+  debug('MOC threads', {
+    choice,
+    requested: threads,
+    crossOriginIsolated: (self as { crossOriginIsolated?: boolean }).crossOriginIsolated ?? null,
+    sharedMemory: sharedMemoryAvailable(),
+    ...lastParallelRun(),
+  });
+  return extractResults(tm);
+}
 
+/** Gauge pressure (m) below which a GPU 32-bit result gets a notice. */
+const LOW_GAUGE_M = -10;
+
+/**
+ * GPU 32-bit runs round more than the CPU. Runs with strongly negative
+ * pressures are very sensitive to that, so say so.
+ */
+function lowPressureNotice(tm: TransientModel): string | undefined {
+  let min = Infinity;
+  let where = '';
+  for (const [name, node] of tm.nodes()) {
+    const h = node._head;
+    if (!h?.length) continue;
+    for (let i = 0; i < h.length; i++) {
+      const p = h[i] - node.elevation;
+      if (p < min) { min = p; where = name; }
+    }
+  }
+  if (!(min < LOW_GAUGE_M)) return undefined;
+  return `Pressure fell to ${min.toFixed(1)} m at ${where}. ` +
+    'Runs with strongly negative pressure are sensitive to rounding, and the 32-bit GPU rounds more than the CPU. ' +
+    'Run again on the CPU or GPU (64-bit emulated) to confirm.';
+}
+
+function extractResults(tm: TransientModel): WorkerSimulationResults {
   postProgress(90, 'Extracting results...');
 
   const timestamps = tm.simulation_timestamps;

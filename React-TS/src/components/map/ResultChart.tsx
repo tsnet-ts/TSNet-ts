@@ -1,4 +1,5 @@
-import { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import { useState, useMemo, useEffect, useRef, useCallback, memo } from 'react';
+import { decimateRows, type ChartSeries } from '@/lib/chart-decimate';
 import { useSimulationStore } from '@/store';
 import { useUIStore } from '@/store';
 import type { PlottedElement } from '@/store';
@@ -72,6 +73,84 @@ function seriesKey(el: PlottedElement, endpoint?: 'start' | 'end'): string {
   return el.id;
 }
 
+interface ChartLine { key: string; color: string }
+
+interface ResultPlotProps {
+  chartData: Record<string, number>[];
+  lines: ChartLine[];
+  /** rows are min/max per bucket: draw straight segments, not a smoothed curve */
+  decimated: boolean;
+  yDomain: [number, number];
+  yLabel: string;
+  timeUnit: string;
+  plotHeight: number;
+}
+
+/**
+ * The Recharts plot. Memoised so map clicks, hovers and search typing (which
+ * re-render ResultChart) do not redraw the SVG unless the data changed.
+ */
+const ResultPlot = memo(function ResultPlot({
+  chartData, lines, decimated, yDomain, yLabel, timeUnit, plotHeight,
+}: ResultPlotProps) {
+  return (
+    <ResponsiveContainer width="100%" height={plotHeight} minWidth={0} minHeight={140}>
+      <LineChart data={chartData} margin={{ top: 5, right: 10, left: 5, bottom: 15 }}>
+        <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+        <XAxis
+          dataKey="time"
+          type="number"
+          domain={['dataMin', 'dataMax']}
+          tick={{ fontSize: 10 }}
+          tickFormatter={(v: number) => Number(v.toPrecision(3)).toString()}
+          label={{
+            value: `Time (${timeUnit})`,
+            position: 'bottom',
+            offset: 0,
+            fontSize: 10,
+            style: { fill: 'hsl(var(--muted-foreground))' },
+          }}
+        />
+        <YAxis
+          domain={yDomain}
+          allowDataOverflow
+          tick={{ fontSize: 10 }}
+          tickFormatter={(v: number) => Number(v.toPrecision(4)).toString()}
+          label={{
+            value: yLabel,
+            angle: -90,
+            position: 'left',
+            offset: 0,
+            fontSize: 10,
+            style: { textAnchor: 'middle', fill: 'hsl(var(--muted-foreground))' },
+          }}
+          width={60}
+        />
+        <Tooltip
+          contentStyle={{ fontSize: 11, borderRadius: 8, border: '1px solid hsl(var(--border))' }}
+          labelFormatter={(v) => `t = ${Number(Number(v).toPrecision(4))} ${timeUnit}`}
+          formatter={(value, name) => [Number(value).toFixed(4), name]}
+        />
+        {lines.length > 1 && (
+          <Legend verticalAlign="top" align="right" wrapperStyle={{ fontSize: 10, paddingBottom: 4 }} />
+        )}
+        {lines.map(({ key, color }) => (
+          <Line
+            key={key}
+            type={decimated ? 'linear' : 'monotone'}
+            dataKey={key}
+            stroke={color}
+            strokeWidth={1.5}
+            dot={false}
+            isAnimationActive={!decimated}
+            animationDuration={300}
+          />
+        ))}
+      </LineChart>
+    </ResponsiveContainer>
+  );
+});
+
 export function ResultChart() {
   const results = useSimulationStore((s) => s.results);
   const status = useSimulationStore((s) => s.status);
@@ -83,7 +162,9 @@ export function ResultChart() {
   const addPlottedElement = useUIStore((s) => s.addPlottedElement);
   const removePlottedElement = useUIStore((s) => s.removePlottedElement);
   const setPlottedElements = useUIStore((s) => s.setPlottedElements);
-  const [dismissed, setDismissed] = useState(false);
+  const [dismissedForKey, setDismissedForKey] = useState<string | null>(null);
+  const selectionKey = `${selectedElementType ?? ''}:${selectedElementId ?? ''}|${plottedElements.map((e) => `${e.type}:${e.id}`).join(',')}`;
+  const dismissed = dismissedForKey === selectionKey;
   const prevStatusRef = useRef(status);
   const [metric, setMetric] = useState<PlotMetricId>('head');
   const [delta, setDelta] = useState(true);
@@ -136,10 +217,6 @@ export function ResultChart() {
   }, [status, plottedElements.length, selectedElementId, selectedElementType, setPlottedElements]);
 
   useEffect(() => {
-    setDismissed(false);
-  }, [plottedElements, selectedElementId, selectedElementType]);
-
-  useEffect(() => {
     if (!searchOpen) return;
     const onDown = (e: MouseEvent) => {
       if (!searchRef.current?.contains(e.target as Node)) setSearchOpen(false);
@@ -180,13 +257,6 @@ export function ResultChart() {
     [plottedElements, results],
   );
 
-  useEffect(() => {
-    if (available.length === 0) return;
-    if (!available.some((m) => m.id === metric)) {
-      setMetric(available[0].id);
-    }
-  }, [available, metric]);
-
   const plotKindForMetric: PlotKind = plottedElements.some((el) => isLinkPlotType(el.type)) &&
     !plottedElements.some((el) => isNodePlotType(el.type))
     ? 'pipe'
@@ -197,17 +267,18 @@ export function ResultChart() {
   const activeDef = metricDef(plotKindForMetric, plotMetric) ?? available[0];
   const useDelta = !!activeDef?.supportsDelta && delta;
 
-  const { chartData, lines } = useMemo(() => {
-    const empty = { chartData: [] as Record<string, number>[], lines: [] as { key: string; color: string }[] };
+  const { chartData, lines, decimated } = useMemo(() => {
+    const empty = {
+      chartData: [] as Record<string, number>[], lines: [] as ChartLine[], decimated: false,
+    };
     if (!results || plottedElements.length === 0) return empty;
 
     const maxTime = results.time[results.time.length - 1] ?? 0;
     const unit = getTimeUnit(maxTime);
-    const rows: Record<string, number>[] = new Array(results.time.length);
-    for (let i = 0; i < results.time.length; i++) {
-      rows[i] = { time: convertTime(results.time[i] ?? 0, unit) };
-    }
-    const nextLines: { key: string; color: string }[] = [];
+    const time = new Float64Array(results.time.length);
+    for (let i = 0; i < time.length; i++) time[i] = convertTime(results.time[i] ?? 0, unit);
+    const series: ChartSeries[] = [];
+    const nextLines: ChartLine[] = [];
     let colorIdx = 0;
     const pipeMetric: PipeMetricId =
       plotMetric === 'velocity' || plotMetric === 'flowrate' ? plotMetric : 'head';
@@ -225,12 +296,7 @@ export function ResultChart() {
         const endKey = seriesKey(el, 'end');
         nextLines.push({ key: startKey, color: COLORS[colorIdx++ % COLORS.length] });
         nextLines.push({ key: endKey, color: COLORS[colorIdx++ % COLORS.length] });
-        for (let i = 0; i < rows.length; i++) {
-          const row = rows[i];
-          if (!row) continue;
-          row[startKey] = startVals[i] ?? 0;
-          row[endKey] = endVals[i] ?? 0;
-        }
+        series.push({ key: startKey, values: startVals }, { key: endKey, values: endVals });
         continue;
       }
       const node = results.nodes[el.id];
@@ -241,14 +307,12 @@ export function ResultChart() {
       }) ?? [];
       const key = seriesKey(el);
       nextLines.push({ key, color: COLORS[colorIdx++ % COLORS.length] });
-      for (let i = 0; i < rows.length; i++) {
-        const row = rows[i];
-        if (!row) continue;
-        row[key] = values[i] ?? 0;
-      }
+      series.push({ key, values });
     }
 
-    return { chartData: rows, lines: nextLines };
+    // Long runs are thinned to ~2 points per pixel column, keeping peaks.
+    const { rows, decimated: thinned } = decimateRows(time, series);
+    return { chartData: rows, lines: nextLines, decimated: thinned };
   }, [results, plottedElements, plotMetric, useDelta, network]);
 
   const yDomain = useMemo(() => yDomainFromChartData(chartData), [chartData]);
@@ -368,7 +432,7 @@ export function ResultChart() {
               Δ t₀
             </label>
           )}
-          <button onClick={() => setDismissed(true)} className="text-muted-foreground hover:text-foreground p-1 rounded-md hover:bg-muted transition-colors">
+          <button onClick={() => setDismissedForKey(selectionKey)} className="text-muted-foreground hover:text-foreground p-1 rounded-md hover:bg-muted transition-colors">
             <X className="size-3.5" />
           </button>
         </div>
@@ -400,57 +464,15 @@ export function ResultChart() {
         {lines.length === 0 ? (
           <p className="text-[11px] text-muted-foreground px-2 py-6 text-center">Add a node or pipe to plot</p>
         ) : (
-          <ResponsiveContainer width="100%" height={plotHeight} minWidth={0} minHeight={140}>
-            <LineChart data={chartData} margin={{ top: 5, right: 10, left: 5, bottom: 15 }}>
-              <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
-              <XAxis
-                dataKey="time"
-                tick={{ fontSize: 10 }}
-                tickFormatter={(v: number) => Number(v.toPrecision(3)).toString()}
-                label={{
-                  value: `Time (${timeUnit})`,
-                  position: 'bottom',
-                  offset: 0,
-                  fontSize: 10,
-                  style: { fill: 'hsl(var(--muted-foreground))' },
-                }}
-              />
-              <YAxis
-                domain={yDomain}
-                allowDataOverflow
-                tick={{ fontSize: 10 }}
-                tickFormatter={(v: number) => Number(v.toPrecision(4)).toString()}
-                label={{
-                  value: yLabel,
-                  angle: -90,
-                  position: 'left',
-                  offset: 0,
-                  fontSize: 10,
-                  style: { textAnchor: 'middle', fill: 'hsl(var(--muted-foreground))' },
-                }}
-                width={60}
-              />
-              <Tooltip
-                contentStyle={{ fontSize: 11, borderRadius: 8, border: '1px solid hsl(var(--border))' }}
-                labelFormatter={(v) => `t = ${Number(Number(v).toPrecision(4))} ${timeUnit}`}
-                formatter={(value, name) => [Number(value).toFixed(4), name]}
-              />
-              {lines.length > 1 && (
-                <Legend verticalAlign="top" align="right" wrapperStyle={{ fontSize: 10, paddingBottom: 4 }} />
-              )}
-              {lines.map(({ key, color }) => (
-                <Line
-                  key={key}
-                  type="monotone"
-                  dataKey={key}
-                  stroke={color}
-                  strokeWidth={1.5}
-                  dot={false}
-                  animationDuration={300}
-                />
-              ))}
-            </LineChart>
-          </ResponsiveContainer>
+          <ResultPlot
+            chartData={chartData}
+            lines={lines}
+            decimated={decimated}
+            yDomain={yDomain}
+            yLabel={yLabel}
+            timeUnit={timeUnit}
+            plotHeight={plotHeight}
+          />
         )}
       </div>
     </div>

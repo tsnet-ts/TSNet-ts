@@ -22,6 +22,25 @@ import {
     air_chamber
 } from './solver.ts';
 
+// The current pipe's side of a junction: -1 at its start, +1 at its end. Read-only.
+const START_SIGN = [-1];
+const END_SIGN = [1];
+
+/**
+ * Neighbour pipes and their signs for a topology list, built once per list.
+ * The topology arrays live for a whole run, so this removes two `map` calls
+ * per pipe end per time step.
+ */
+const neighbourCache = new WeakMap<number[], { p: Pipe[]; pipes: Pipe[]; signs: number[] }>();
+function neighbours(links: number[], p: Pipe[]): { pipes: Pipe[]; signs: number[] } {
+    let hit = neighbourCache.get(links);
+    if (!hit || hit.p !== p || hit.pipes.length !== links.length) {
+        hit = { p, pipes: links.map(i => p[Math.abs(i) - 1]), signs: links.map(Math.sign) };
+        neighbourCache.set(links, hit);
+    }
+    return hit;
+}
+
 function writeInterior(
     friction: string,
     linkp: Pipe,
@@ -60,8 +79,8 @@ export function inner_pipe(
 
     // Properties of current pipe
     const g = 9.8;                          // m/s^2
-    const link1 = links1.map(i => p[Math.abs(i) - 1]);
-    const link2 = links2.map(i => p[Math.abs(i) - 1]);
+    const link1 = neighbours(links1, p).pipes;
+    const link2 = neighbours(links2, p).pipes;
     const n = linkp.number_of_segments;    // spatial discretization
 
     writeInterior(friction, linkp, H0, V0, H, V, dt, g, dVdt, dVdx, skipInterior);
@@ -80,7 +99,7 @@ export function inner_pipe(
         if (linkp.start_node.transient_node_type === 'SurgeTank') {
             const shape = linkp.start_node.tank_shape;
             const [hp, vp, Qs] = surge_tank(shape, link1, linkp as Pipe,
-                H1, V1, H2 as number, V2 as number, dt, g, 0, links1.map(Math.sign), [-1],
+                H1, V1, H2 as number, V2 as number, dt, g, 0, neighbours(links1, p).signs, START_SIGN,
                 friction, dVdx1, dVdx2 as number, dVdt1, dVdt2 as number);
             H[0] = hp; V[0] = vp as number;
             linkp.start_node.water_level = hp;
@@ -88,7 +107,7 @@ export function inner_pipe(
         } else if (linkp.start_node.transient_node_type === 'Chamber') {
             const shape = linkp.start_node.tank_shape;
             const [hp, vp, Qs, zp] = air_chamber(shape, link1, linkp as Pipe,
-                H1, V1, H2 as number, V2 as number, dt, g, 0, links1.map(Math.sign), [-1],
+                H1, V1, H2 as number, V2 as number, dt, g, 0, neighbours(links1, p).signs, START_SIGN,
                 friction, dVdx1, dVdx2 as number, dVdt1, dVdt2 as number);
             H[0] = hp; V[0] = vp as number;
             linkp.start_node.water_level = zp;
@@ -98,20 +117,20 @@ export function inner_pipe(
             const emitter_coeff = linkp.start_node.emitter_coeff + linkp.start_node.demand_coeff;
             const block_per = linkp.start_node.block_per;
             const [hp, vp] = add_leakage(emitter_coeff, block_per, link1, linkp as Pipe, elev,
-                H1, V1, H2 as number, V2 as number, dt, g, 0, links1.map(Math.sign), [-1],
+                H1, V1, H2 as number, V2 as number, dt, g, 0, neighbours(links1, p).signs, START_SIGN,
                 friction, dVdx1, dVdx2 as number, dVdt1, dVdt2 as number);
             H[0] = hp; V[0] = vp as number;
         }
     } else if (utype[0] === 'Pump') {
         const pumpc = pump[0] as [[number, number, number], string];
         const [hp, vp] = pump_node(pumpc, link1, linkp as Pipe,
-            H1, V1, H2 as number, V2 as number, dt, g, 0, links1.map(Math.sign), [-1],
+            H1, V1, H2 as number, V2 as number, dt, g, 0, neighbours(links1, p).signs, START_SIGN,
             friction, dVdx1, dVdx2 as number, dVdt1, dVdt2 as number);
         H[0] = hp; V[0] = vp;
     } else if (utype[0] === 'Valve') {
         const valvec = valve[0];
         const [hp, vp] = valve_node(valvec, link1, linkp as Pipe,
-            H1, V1, H2 as number, V2 as number, dt, g, 0, links1.map(Math.sign), [-1],
+            H1, V1, H2 as number, V2 as number, dt, g, 0, neighbours(links1, p).signs, START_SIGN,
             friction, dVdx1, dVdx2 as number, dVdt1, dVdt2 as number);
         H[0] = hp; V[0] = vp;
     }
@@ -126,7 +145,7 @@ export function inner_pipe(
         if (linkp.end_node.transient_node_type === 'SurgeTank') {
             const shape = linkp.end_node.tank_shape;
             const [hp, vp, Qs] = surge_tank(shape, linkp as Pipe, link2,
-                H1 as number, V1 as number, H2, V2, dt, g, n, [1], links2.map(Math.sign),
+                H1 as number, V1 as number, H2, V2, dt, g, n, END_SIGN, neighbours(links2, p).signs,
                 friction, dVdx1 as number, dVdx2, dVdt1 as number, dVdt2);
             H[n] = hp; V[n] = vp as number;
             linkp.end_node.water_level = hp;
@@ -134,7 +153,7 @@ export function inner_pipe(
         } else if (linkp.end_node.transient_node_type === 'Chamber') {
             const shape = linkp.end_node.tank_shape;
             const [hp, vp, Qs, zp] = air_chamber(shape, linkp as Pipe, link2,
-                H1 as number, V1 as number, H2, V2, dt, g, n, [1], links2.map(Math.sign),
+                H1 as number, V1 as number, H2, V2, dt, g, n, END_SIGN, neighbours(links2, p).signs,
                 friction, dVdx1 as number, dVdx2, dVdt1 as number, dVdt2);
             H[n] = hp; V[n] = vp as number;
             linkp.end_node.water_level = zp;
@@ -144,20 +163,20 @@ export function inner_pipe(
             const emitter_coeff = linkp.end_node.emitter_coeff + linkp.end_node.demand_coeff;
             const block_per = linkp.end_node.block_per;
             const [hp, vp] = add_leakage(emitter_coeff, block_per, linkp as Pipe, link2, elev,
-                H1 as number, V1 as number, H2, V2, dt, g, n, [1], links2.map(Math.sign),
+                H1 as number, V1 as number, H2, V2, dt, g, n, END_SIGN, neighbours(links2, p).signs,
                 friction, dVdx1 as number, dVdx2, dVdt1 as number, dVdt2);
             H[n] = hp; V[n] = vp as number;
         }
     } else if (dtype[0] === 'Pump') {
         const pumpc = pump[1] as [[number, number, number], string];
         const [hp, vp] = pump_node(pumpc, linkp as Pipe, link2,
-            H1 as number, V1 as number, H2, V2, dt, g, n, [1], links2.map(Math.sign),
+            H1 as number, V1 as number, H2, V2, dt, g, n, END_SIGN, neighbours(links2, p).signs,
             friction, dVdx1 as number, dVdx2, dVdt1 as number, dVdt2);
         H[n] = hp; V[n] = vp;
     } else if (dtype[0] === 'Valve') {
         const valvec = valve[1];
         const [hp, vp] = valve_node(valvec, linkp as Pipe, link2,
-            H1 as number, V1 as number, H2, V2, dt, g, n, [1], links2.map(Math.sign),
+            H1 as number, V1 as number, H2, V2, dt, g, n, END_SIGN, neighbours(links2, p).signs,
             friction, dVdx1 as number, dVdx2, dVdt1 as number, dVdt2);
         H[n] = hp; V[n] = vp;
     }
@@ -180,7 +199,7 @@ export function left_boundary(
      * MOC solution for an individual left boundary pipe.
      */
 
-    const link2 = links2.map(i => p[Math.abs(i) - 1]);
+    const link2 = neighbours(links2, p).pipes;
     // Properties of current pipe
     const f = linkp.roughness;              // unitless
     const D = linkp.diameter;               // m
@@ -209,8 +228,12 @@ export function left_boundary(
         const [hp, vp] = dead_end(linkp, H2_start, V2_start, elev, 0, a, g, f, D, dt,
             KD, friction, dVdx2_start, dVdt2_start);
         H[0] = hp; V[0] = vp;
+    } else if (utype[0] === 'Closed') { // closed pipe: sealed end
+        const [hp, vp] = valve_end(H2_start, V2_start, 0, 0, a, g, f, D, dt,
+            KD, friction, dVdx2_start, dVdt2_start);
+        H[0] = hp; V[0] = vp;
     } else if (utype[0] === 'Pump') { // source pump
-        const [hp, vp] = source_pump(pump[0] as [number, [number, number, number]], linkp, H2_start, V2_start, dt, g, [-1],
+        const [hp, vp] = source_pump(pump[0] as [number, [number, number, number]], linkp, H2_start, V2_start, dt, g, START_SIGN,
             friction, dVdx2_start, dVdt2_start);
         H[0] = hp; V[0] = vp;
     }
@@ -229,7 +252,7 @@ export function left_boundary(
         if (linkp.end_node.transient_node_type === 'SurgeTank') {
             const shape = linkp.end_node.tank_shape;
             const [hp, vp, Qs] = surge_tank(shape, linkp, link2,
-                H1_end, V1_end, H2_end, V2_end, dt, g, n, [1], links2.map(Math.sign),
+                H1_end, V1_end, H2_end, V2_end, dt, g, n, END_SIGN, neighbours(links2, p).signs,
                 friction, dVdx1_end, dVdx2_end, dVdt1_end, dVdt2_end);
             H[n] = hp; V[n] = vp as number;
             linkp.end_node.water_level = hp;
@@ -237,7 +260,7 @@ export function left_boundary(
         } else if (linkp.end_node.transient_node_type === 'Chamber') {
             const shape = linkp.end_node.tank_shape;
             const [hp, vp, Qs, zp] = air_chamber(shape, linkp, link2,
-                H1_end, V1_end, H2_end, V2_end, dt, g, n, [1], links2.map(Math.sign),
+                H1_end, V1_end, H2_end, V2_end, dt, g, n, END_SIGN, neighbours(links2, p).signs,
                 friction, dVdx1_end, dVdx2_end, dVdt1_end, dVdt2_end);
             H[n] = hp; V[n] = vp as number;
             linkp.end_node.water_level = zp;
@@ -247,14 +270,14 @@ export function left_boundary(
             const emitter_coeff = linkp.end_node.emitter_coeff + linkp.end_node.demand_coeff;
             const block_per = linkp.end_node.block_per;
             const [hp, vp] = add_leakage(emitter_coeff, block_per, linkp, link2, elev,
-                H1_end, V1_end, H2_end, V2_end, dt, g, n, [1], links2.map(Math.sign),
+                H1_end, V1_end, H2_end, V2_end, dt, g, n, END_SIGN, neighbours(links2, p).signs,
                 friction, dVdx1_end, dVdx2_end, dVdt1_end, dVdt2_end);
             H[n] = hp; V[n] = vp as number;
         }
     } else if (dtype[0] === 'Pump') {
         const pumpc = pump[1] as [[number, number, number], string];
         const [hp, vp] = pump_node(pumpc, linkp, link2,
-            H1_end, V1_end, H2_end, V2_end, dt, g, n, [1], links2.map(Math.sign),
+            H1_end, V1_end, H2_end, V2_end, dt, g, n, END_SIGN, neighbours(links2, p).signs,
             friction, dVdx1_end, dVdx2_end, dVdt1_end, dVdt2_end);
         H[n] = hp; V[n] = vp;
     } else if (dtype[0] === 'Valve') {
@@ -265,13 +288,22 @@ export function left_boundary(
             H[n] = hp; V[n] = vp;
         } else {
             const [hp, vp] = valve_node(valvec, linkp, link2,
-                H1_end, V1_end, H2_end, V2_end, dt, g, n, [1], links2.map(Math.sign),
+                H1_end, V1_end, H2_end, V2_end, dt, g, n, END_SIGN, neighbours(links2, p).signs,
                 friction, dVdx1_end, dVdx2_end, dVdt1_end, dVdt2_end);
             H[n] = hp; V[n] = vp;
         }
     } else if (dtype[0] === 'Junction') {
         const elev = linkp.end_node.elevation;
         const [hp, vp] = dead_end(linkp, H1_end, V1_end, elev, n, a, g, f, D, dt,
+            KD, friction, dVdx1_end, dVdt1_end);
+        H[n] = hp; V[n] = vp;
+    } else if (dtype[0] === 'Closed') { // closed pipe: sealed end
+        const [hp, vp] = valve_end(H1_end, V1_end, 0, n, a, g, f, D, dt,
+            KD, friction, dVdx1_end, dVdt1_end);
+        H[n] = hp; V[n] = vp;
+    } else if (dtype[0] === 'Reservoir' || dtype[0] === 'Tank') {
+        // Pipe between two fixed heads (the caller presets H[n]).
+        const [hp, vp] = rev_end(H1_end, V1_end, H[n], n, a, g, f, D, dt,
             KD, friction, dVdx1_end, dVdt1_end);
         H[n] = hp; V[n] = vp;
     }
@@ -296,7 +328,7 @@ export function right_boundary(
      */
 
     // Properties of current pipe
-    const link1 = links1.map(i => p[Math.abs(i) - 1]);
+    const link1 = neighbours(links1, p).pipes;
     const f = linkp.roughness;              // unitless
     const D = linkp.diameter;               // m
     const g = 9.8;                          // m/s^2
@@ -319,16 +351,18 @@ export function right_boundary(
     if (utype[0] === 'Pipe') {
         if (linkp.start_node.transient_node_type === 'SurgeTank') {
             const shape = linkp.start_node.tank_shape;
-            const [hp, _vp, Qs] = surge_tank(shape, link1, linkp,
-                H1_start, V1_start, H2_start, V2_start, dt, g, 0, links1.map(Math.sign), [-1],
+            const [hp, vp, Qs] = surge_tank(shape, link1, linkp,
+                H1_start, V1_start, H2_start, V2_start, dt, g, 0, neighbours(links1, p).signs, START_SIGN,
                 friction, dVdx1_start, dVdx2_start, dVdt1_start, dVdt2_start);
+            // Python TSNet dropped this result (an `if` where `elif` was
+            // meant), so the plain-junction branch below overwrote it.
+            H[0] = hp; V[0] = vp as number;
             linkp.start_node.water_level = hp;
             linkp.start_node.tank_flow = Qs;
-        }
-        if (linkp.start_node.transient_node_type === 'Chamber') {
+        } else if (linkp.start_node.transient_node_type === 'Chamber') {
             const shape = linkp.start_node.tank_shape;
             const [hp, vp, Qs, zp] = air_chamber(shape, link1, linkp,
-                H1_start, V1_start, H2_start, V2_start, dt, g, 0, links1.map(Math.sign), [-1],
+                H1_start, V1_start, H2_start, V2_start, dt, g, 0, neighbours(links1, p).signs, START_SIGN,
                 friction, dVdx1_start, dVdx2_start, dVdt1_start, dVdt2_start);
             H[0] = hp; V[0] = vp as number;
             linkp.start_node.water_level = zp;
@@ -338,20 +372,20 @@ export function right_boundary(
             const emitter_coeff = linkp.start_node.emitter_coeff + linkp.start_node.demand_coeff;
             const block_per = linkp.start_node.block_per;
             const [hp, vp] = add_leakage(emitter_coeff, block_per, link1, linkp, elev,
-                H1_start, V1_start, H2_start, V2_start, dt, g, 0, links1.map(Math.sign), [-1],
+                H1_start, V1_start, H2_start, V2_start, dt, g, 0, neighbours(links1, p).signs, START_SIGN,
                 friction, dVdx1_start, dVdx2_start, dVdt1_start, dVdt2_start);
             H[0] = hp; V[0] = vp as number;
         }
     } else if (utype[0] === 'Pump') {
         const pumpc = pump[0] as [[number, number, number], string];
         const [hp, vp] = pump_node(pumpc, link1, linkp,
-            H1_start, V1_start, H2_start, V2_start, dt, g, 0, links1.map(Math.sign), [-1],
+            H1_start, V1_start, H2_start, V2_start, dt, g, 0, neighbours(links1, p).signs, START_SIGN,
             friction, dVdx1_start, dVdx2_start, dVdt1_start, dVdt2_start);
         H[0] = hp; V[0] = vp;
     } else if (utype[0] === 'Valve') {
         const valvec = valve[0];
         const [hp, vp] = valve_node(valvec, link1, linkp,
-            H1_start, V1_start, H2_start, V2_start, dt, g, 0, links1.map(Math.sign), [-1],
+            H1_start, V1_start, H2_start, V2_start, dt, g, 0, neighbours(links1, p).signs, START_SIGN,
             friction, dVdx1_start, dVdx2_start, dVdt1_start, dVdt2_start);
         H[0] = hp; V[0] = vp;
     }

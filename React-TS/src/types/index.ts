@@ -162,6 +162,8 @@ export interface SimulationResults {
   time: TimeSeries;
   nodes: Record<string, NodeSimulationResults>;
   pipes: Record<string, PipeSimulationResults>;
+  /** A caution about accuracy to show with the results (e.g. 32-bit GPU with strongly negative pressure). */
+  notice?: string;
 }
 
 export type SimulationStatus = 'idle' | 'running' | 'success' | 'error';
