@@ -4,14 +4,31 @@
  * simulation for the given .inp file.
  */
 
-import { topology } from '../network/topology.ts';
+import { topology, fillClosedPipeResults } from '../network/topology.ts';
 import { inner_pipe, left_boundary, right_boundary } from './single.ts';
 import { valve_curve } from '../utils/valve-curve.ts';
 import { calc_parabola_vertex } from '../utils/calc-parabola-vertex.ts';
 import { print_time_delta } from '../utils/print-time-delta.ts';
 import type { TransientModel } from '../network/model.ts';
-import type { Pipe } from '../epanet-bridge.ts';
-import { fillSteadyInteriors } from './steady-interior.ts';
+import type { Node, Pipe } from '../epanet-bridge.ts';
+import { fillSteadyInteriors, getSteadyInteriorEngine } from './steady-interior.ts';
+import { MOCSimulatorFlat } from './moc-flat.ts';
+
+export type MocEngine = 'flat' | 'legacy';
+let mocEngine: MocEngine = 'flat';
+
+/**
+ * Pick the MOC time loop. 'flat' (default) steps on flat typed arrays and is
+ * what the parallel runner builds on; 'legacy' is the original object loop.
+ * Both give bit-identical results. The WASM steady interior needs 'legacy'.
+ */
+export function setMocEngine(next: MocEngine): void {
+    mocEngine = next;
+}
+
+export function getMocEngine(): MocEngine {
+    return mocEngine;
+}
 
 export function MOCSimulator(tm: TransientModel, results_obj: string = 'results', friction: string = 'steady', onProgress?: (percent: number) => void, outputEvery: number = 1): TransientModel {
     /**
@@ -33,6 +50,9 @@ export function MOCSimulator(tm: TransientModel, results_obj: string = 'results'
      * tm : TransientModel
      *         Simulated network
      */
+    if (mocEngine === 'flat' && getSteadyInteriorEngine() !== 'wasm') {
+        return MOCSimulatorFlat(tm, friction, onProgress, outputEvery, print_time_delta);
+    }
     // determine network topology
     const [links1, links2, utype, dtype] = topology(tm);
 
@@ -49,8 +69,8 @@ export function MOCSimulator(tm: TransientModel, results_obj: string = 'results'
     // if the adjacent pipe is entering the junction, then -2
     // if the adjacent pipe is leaving the junction, then 1
     const every = Number.isInteger(outputEvery) && outputEvery > 1 ? outputEvery : 1;
-    const a: { [key: number]: number } = { 1: -2, [-1]: 1 };
-    const b: { [key: number]: number } = { 1: -1, [-1]: 0 };
+    // 'a': entering pipe (+id) -> index -2, leaving pipe (-id) -> 1
+    // 'b': entering pipe (+id) -> index -1, leaving pipe (-id) -> 0
     // Reused neighbor samples. Each slot stays live for one pipe call.
     const nb: number[][] = Array.from({ length: 8 }, () => []);
     const pull = (slot: number, links: number[], grid: number[][], sel: 'a' | 'b'): number[] => {
@@ -58,15 +78,20 @@ export function MOCSimulator(tm: TransientModel, results_obj: string = 'results'
         buf.length = links.length;
         for (let i = 0; i < links.length; i++) {
             const id = links[i];
-            const sign = Math.sign(id);
-            const arr = grid[Math.abs(id) - 1];
-            const idx = sel === 'a' ? a[sign] : b[sign];
-            buf[i] = idx >= 0 ? arr[idx] : arr[arr.length + idx];
+            if (id > 0) {
+                const arr = grid[id - 1];
+                buf[i] = arr[arr.length + (sel === 'a' ? -2 : -1)];
+            } else {
+                buf[i] = grid[-id - 1][sel === 'a' ? 1 : 0];
+            }
         }
         return buf;
     };
     const warned = new Set<string>();
     const warnNeg = (name: string, message: string) => {
+        // Only a junction draws water; a reservoir or tank sits at ~0 pressure
+        // head (float32 rounding), which is not a real negative pressure.
+        if (tm.get_node(name).transient_node_type !== 'Junction') return;
         const key = name + '\0' + message;
         if (warned.has(key)) return;
         warned.add(key);
@@ -127,6 +152,15 @@ export function MOCSimulator(tm: TransientModel, results_obj: string = 'results'
         }
     }
 
+    // Fixed for the whole run: node roles and pipe order (tm.pipes() order,
+    // which decides the last writer of shared junction values).
+    const stepNodes: Node[] = []; // burst or demand-pulse nodes, updated every step
+    const tankNodes: Node[] = []; // surge tanks and air chambers
+    for (const [, node] of tm.nodes()) {
+        if (node.burst_status === true || node.pulse_status === true) stepNodes.push(node);
+        if (node.transient_node_type === 'SurgeTank' || node.transient_node_type === 'Chamber') tankNodes.push(node);
+    }
+
     const starttime = Date.now();
     // Start Calculation
     for (let ts = 1; ts < tn; ts++) {
@@ -158,7 +192,7 @@ export function MOCSimulator(tm: TransientModel, results_obj: string = 'results'
             onProgress?.(Math.floor(tp));
         }
         // for burst node: emitter_coeff = burst_coeff[ts]
-        for (const [, node] of tm.nodes()) {
+        for (const node of stepNodes) {
             if (node.burst_status === true) {
                 node.emitter_coeff = (node.burst_coeff as unknown as number[])[ts];
             }
@@ -177,7 +211,7 @@ export function MOCSimulator(tm: TransientModel, results_obj: string = 'results'
             skipInterior = fillSteadyInteriors(p, H, V, HN, VN, dt);
         }
 
-        for (const [, pipe] of tm.pipes()) {
+        for (const pipe of p) {
             const pn = pipe.id - 1;
             // Assumption:
             // when a pipe is connected with a pump or valve,
@@ -290,7 +324,7 @@ export function MOCSimulator(tm: TransientModel, results_obj: string = 'results'
                     } else { // assume reverse flow preventer installed
                         pipe.end_node.emitter_discharge[ts] = 0.;
                         pipe.end_node.demand_discharge[ts] = 0.;
-                        warnNeg(pipe.start_node.name, `Negative pressure on node ${pipe.start_node.name} Backflow stopped by reverse flow preventer.`);
+                        warnNeg(pipe.end_node.name, `Negative pressure on node ${pipe.end_node.name} Backflow stopped by reverse flow preventer.`);
                     }
                 }
 
@@ -330,6 +364,8 @@ export function MOCSimulator(tm: TransientModel, results_obj: string = 'results'
                         const scaled: [[number, number], [number, number], [number, number]] = points.map(([i, j]) => [i * po, j * po ** 2] as [number, number]) as [[number, number], [number, number], [number, number]];
                         (pump[0] as unknown[])[1] = calc_parabola_vertex(scaled);
                     }
+                } else if (utype[pn][0] === 'Closed') {
+                    // closed pipe: left_boundary seals both ends
                 } else {
                     console.warn(`Pipe ${pipe.name} miss ${utype[pn][0]} upstream.`);
                 }
@@ -364,6 +400,8 @@ export function MOCSimulator(tm: TransientModel, results_obj: string = 'results'
                     }
                 } else if (dtype[pn][0] === 'Junction') {
                     VN[pn][VN[pn].length - 1] = pipe.initial_velocity[pipe.initial_velocity.length - 1];
+                } else if (dtype[pn][0] === 'Reservoir' || dtype[pn][0] === 'Tank') {
+                    HN[pn][HN[pn].length - 1] = pipe.initial_head[pipe.initial_head.length - 1];
                 }
 
                 const [hn, vn] = left_boundary(pipe, pn,
@@ -386,7 +424,8 @@ export function MOCSimulator(tm: TransientModel, results_obj: string = 'results'
                 pipe.start_node_flowrate[ts] = VN[pn][0] * pipe.area;
                 pipe.end_node_flowrate[ts] = VN[pn][VN[pn].length - 1] * pipe.area;
 
-                try {
+                // A closed pipe is sealed off from its nodes: no node output.
+                if (utype[pn][0] !== 'Closed') try {
                     if (HN[pn][0] - pipe.start_node.elevation > 0) {
                         const h = HN[pn][0] - pipe.start_node.elevation;
                         pipe.start_node.demand_discharge[ts] = pipe.start_node.demand_coeff * Math.sqrt(h);
@@ -401,7 +440,8 @@ export function MOCSimulator(tm: TransientModel, results_obj: string = 'results'
                     // pass
                 }
 
-                try {
+                // A closed pipe is sealed off from its nodes: no node output.
+                if (utype[pn][0] !== 'Closed') try {
                     if (HN[pn][HN[pn].length - 1] - pipe.end_node.elevation > 0) {
                         const h = HN[pn][HN[pn].length - 1] - pipe.end_node.elevation;
                         pipe.end_node.emitter_discharge[ts] = pipe.end_node.emitter_coeff * Math.sqrt(h);
@@ -409,7 +449,7 @@ export function MOCSimulator(tm: TransientModel, results_obj: string = 'results'
                     } else { // assume reverse flow preventer installed
                         pipe.end_node.emitter_discharge[ts] = 0.;
                         pipe.end_node.demand_discharge[ts] = 0.;
-                        warnNeg(pipe.start_node.name, `Negative pressure on node ${pipe.start_node.name}.\
+                        warnNeg(pipe.end_node.name, `Negative pressure on node ${pipe.end_node.name}.\
                             Backflow stopped by reverse flow preventer.`);
                     }
                 } catch {
@@ -523,7 +563,7 @@ export function MOCSimulator(tm: TransientModel, results_obj: string = 'results'
                     } else { // assume reverse flow preventer installed
                         pipe.end_node.emitter_discharge[ts] = 0.;
                         pipe.end_node.demand_discharge[ts] = 0.;
-                        warnNeg(pipe.start_node.name, `Negative pressure on node ${pipe.start_node.name}.\
+                        warnNeg(pipe.end_node.name, `Negative pressure on node ${pipe.end_node.name}.\
                             Backflow stopped by reverse flow preventer.`);
                     }
                 } catch {
@@ -533,7 +573,7 @@ export function MOCSimulator(tm: TransientModel, results_obj: string = 'results'
         }
 
         // march in time
-        for (const [, pipe] of tm.pipes()) {
+        for (const pipe of p) {
             const pn = pipe.id - 1;
             // calculate instantaneous local acceleration
             // only for unsteady friction factor
@@ -554,13 +594,11 @@ export function MOCSimulator(tm: TransientModel, results_obj: string = 'results'
             VN[pn] = vPrev;
         }
 
-        for (const [, node] of tm.nodes()) {
-            if (node.transient_node_type === 'SurgeTank' || node.transient_node_type === 'Chamber') {
-                node.tank_shape[node.tank_shape.length - 2] = Math.max(node.water_level, 0);
-                node.tank_shape[node.tank_shape.length - 1] = node.tank_flow;
-                node.water_level_timeseries[ts] = Math.max(node.water_level, 0);
-                node.tank_flow_timeseries[ts] = node.tank_flow;
-            }
+        for (const node of tankNodes) {
+            node.tank_shape[node.tank_shape.length - 2] = Math.max(node.water_level, 0);
+            node.tank_shape[node.tank_shape.length - 1] = node.tank_flow;
+            node.water_level_timeseries[ts] = Math.max(node.water_level, 0);
+            node.tank_flow_timeseries[ts] = node.tank_flow;
         }
     }
 
@@ -587,6 +625,8 @@ export function MOCSimulator(tm: TransientModel, results_obj: string = 'results'
             thin(node.tank_flow_timeseries);
         }
     }
+
+    fillClosedPipeResults(tm);
 
     for (const [, pipe] of tm.pipes()) {
         if (!Array.isArray(pipe.start_node._head) || pipe.start_node._head.length === 0) {

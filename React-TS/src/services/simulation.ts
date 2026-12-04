@@ -1,14 +1,23 @@
 import type { TransientEvent, SimulationSettings, SimulationResults } from '@/types';
-import type { WorkerTransientEvent, WorkerSimulationResults } from '@/workers/simulation-worker';
+import type { WorkerTransientEvent } from '@/workers/simulation-worker';
+import { loadThreadChoice } from '@/lib/thread-preference';
+import { loadComputeChoice } from '@/lib/compute-preference';
 
 const LOG_PREFIX = '[TSNet Debug]';
 
+/**
+ * One worker is kept between runs, so its GPU device and compiled MOC
+ * shaders (up to ~10 s to compile for 64-bit emulation) are reused. It is
+ * replaced when a run is still in flight, after a failed run, and on reset.
+ */
 let workerInstance: Worker | null = null;
+let workerBusy = false;
 
-/** Terminate the worker (e.g. on unmount or before re-run) */
+/** Terminate the worker (e.g. on unmount, reset, or a run that failed) */
 export function terminateWorker(): void {
   workerInstance?.terminate();
   workerInstance = null;
+  workerBusy = false;
 }
 
 function toWorkerEvent(event: TransientEvent): WorkerTransientEvent {
@@ -77,23 +86,31 @@ export async function runSimulation(
   settings: SimulationSettings,
   onProgress: (progress: number, stage: string) => void
 ): Promise<SimulationResults> {
-  terminateWorker();
+  if (workerBusy) terminateWorker();
 
   console.group(`${LOG_PREFIX} runSimulation — start`);
   console.log('settings', settings);
   console.log('events', events.map((e) => ({ type: e.type, element: e.elementName, id: e.elementId })));
   console.log('inp size (bytes)', rawInpContent.length);
 
-  workerInstance = new Worker(
+  workerInstance ??= new Worker(
     new URL('../workers/simulation-worker.ts', import.meta.url),
     { type: 'module' }
   );
+  const worker = workerInstance;
+  workerBusy = true;
 
   return new Promise<SimulationResults>((resolve, reject) => {
     const cleanup = () => {
-      workerInstance?.removeEventListener('message', onMessage);
-      workerInstance?.removeEventListener('error', onWorkerError);
-      workerInstance?.removeEventListener('messageerror', onMessageError);
+      worker.removeEventListener('message', onMessage);
+      worker.removeEventListener('error', onWorkerError);
+      worker.removeEventListener('messageerror', onMessageError);
+      if (workerInstance === worker) workerBusy = false;
+    };
+    /** After a failure, start the next run from a fresh worker. */
+    const discard = () => {
+      cleanup();
+      if (workerInstance === worker) terminateWorker();
     };
 
     const onMessage = (e: MessageEvent) => {
@@ -119,6 +136,7 @@ export async function runSimulation(
             time: msg.result.time,
             nodes: msg.result.nodes,
             pipes: msg.result.pipes,
+            notice: msg.result.notice,
           };
           const yieldFrame = () => new Promise<void>((done) => {
             if (typeof requestAnimationFrame === 'function') {
@@ -136,7 +154,7 @@ export async function runSimulation(
           const stage = msg.stage as string | undefined;
           console.error(`${LOG_PREFIX} runSimulation — FAILED`, { stage, error: errMsg, stack });
           console.groupEnd();
-          cleanup();
+          discard();
           const full = stack ? `${errMsg}\n\n${stack}` : errMsg;
           reject(new Error(full));
           break;
@@ -153,23 +171,23 @@ export async function runSimulation(
         error: e.error,
       });
       console.groupEnd();
-      cleanup();
+      discard();
       reject(new Error(`Worker crashed: ${e.message}${e.error?.stack ? `\n\n${e.error.stack}` : ''}`));
     };
 
     const onMessageError = (e: MessageEvent) => {
       console.error(`${LOG_PREFIX} worker messageerror (deserialization failed)`, e.data);
       console.groupEnd();
-      cleanup();
+      discard();
       reject(new Error('Worker message deserialization failed'));
     };
 
-    workerInstance!.addEventListener('message', onMessage);
-    workerInstance!.addEventListener('error', onWorkerError);
-    workerInstance!.addEventListener('messageerror', onMessageError);
+    worker.addEventListener('message', onMessage);
+    worker.addEventListener('error', onWorkerError);
+    worker.addEventListener('messageerror', onMessageError);
 
     console.log(`${LOG_PREFIX} posting run message to worker`);
-    workerInstance!.postMessage({
+    worker.postMessage({
       type: 'run',
       input: {
         inpContent: rawInpContent,
@@ -180,6 +198,9 @@ export async function runSimulation(
           dt: settings.dt,
           frictionModel: settings.frictionModel,
           demandModel: settings.demandModel,
+          // the thread count is only offered (and used) when CPU is chosen
+          threads: loadComputeChoice() === 'cpu' ? loadThreadChoice() : 'auto',
+          compute: loadComputeChoice(),
         },
       },
     });

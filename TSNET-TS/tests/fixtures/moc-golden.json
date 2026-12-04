@@ -1,0 +1,128 @@
+{
+  "us-style-leak/steady": {
+    "digest": "2445ed9d93795c1b679d3dd0b586d1732ffc0c3518e2586b83f0d763b46da0be",
+    "samples": 7027810,
+    "checksum": 6858545.182129612,
+    "nanCount": 0
+  },
+  "us-style-leak/quasi-steady": {
+    "digest": "27fc0c64525f6aed3e9ba8c2359ced8db585be737981949de28eb8062ab7b4ca",
+    "samples": 7027810,
+    "checksum": 6861105.741608231,
+    "nanCount": 0
+  },
+  "us-style-leak/unsteady": {
+    "digest": "c3e45321e49b4a4eadd693cdddee2ddb25b1158bc13fca0503ca997ab7683e2e",
+    "samples": 7027810,
+    "checksum": 6515604.846001459,
+    "nanCount": 0
+  },
+  "tnet0-valve-closure/steady": {
+    "digest": "f7f3603a5fe99ae43b308d82a5ee93d28b022055a1ab3292dad5a792e7e29460",
+    "samples": 60000,
+    "checksum": 136968.25008469788,
+    "nanCount": 0
+  },
+  "tnet0-valve-closure/quasi-steady": {
+    "digest": "120e5ab70f381f1e9367c72d191c808537a43cce9998233f2b43d5741bd3de3a",
+    "samples": 60000,
+    "checksum": 136968.2371711411,
+    "nanCount": 0
+  },
+  "tnet0-valve-closure/unsteady": {
+    "digest": "ef7668b9f7c44f010c0fa81291260b5f5e22de41f47393d1142a19f639360f42",
+    "samples": 60000,
+    "checksum": 136922.09389037787,
+    "nanCount": 0
+  },
+  "tnet1-demand-pulse/steady": {
+    "digest": "70ff1f27af08d3c1c3253d607416d4ab6d4fbb5cd84d2f37e934e8251cfac74c",
+    "samples": 13884,
+    "checksum": 9539.162767736725,
+    "nanCount": 0
+  },
+  "tnet1-demand-pulse/quasi-steady": {
+    "digest": "7cdb6fa9c880c9372255f71b653f1185a08db914614a5e42caea9b6b2b49ccdf",
+    "samples": 13884,
+    "checksum": 9539.153566511668,
+    "nanCount": 0
+  },
+  "tnet1-demand-pulse/unsteady": {
+    "digest": "5be72dab2662092d2513e5407a2ada2daaeb66baa3853fe46f7431888053677f",
+    "samples": 13884,
+    "checksum": 9539.490052675796,
+    "nanCount": 0
+  },
+  "tnet2-pump-shutdown/steady": {
+    "digest": "b41c4d04d33fc6c58bf835e01e5c59ceeadca60aa67021e82856d331138c8f48",
+    "samples": 714840,
+    "checksum": 123131.70388320577,
+    "nanCount": 0
+  },
+  "tnet2-pump-shutdown/quasi-steady": {
+    "digest": "411654408da1b8fcc0fdee1963b459a0dccda0256a13418eae76217adc9aa2ac",
+    "samples": 714840,
+    "checksum": 123129.42903821527,
+    "nanCount": 0
+  },
+  "tnet2-pump-shutdown/unsteady": {
+    "digest": "e50d77bcbdf659dbcd52f3b276e7b7c5dd043e856fd341b1fa7e6b409224651b",
+    "samples": 714840,
+    "checksum": 123095.51587463851,
+    "nanCount": 0
+  },
+  "tnet3-burst/steady": {
+    "digest": "249b2dfb04b1d55f557a2994b412161842ebc1145223684e836121302c8ba697",
+    "samples": 2417872,
+    "checksum": 2217869.3148795674,
+    "nanCount": 0
+  },
+  "tnet3-burst/quasi-steady": {
+    "digest": "167dd8c10a243c693c3c4c3fb3bddcd4224b4d4cc9890eb97026e5058ab5e6b5",
+    "samples": 2417872,
+    "checksum": 2218157.8526610923,
+    "nanCount": 0
+  },
+  "tnet3-burst/unsteady": {
+    "digest": "0541f3d55c07a144e8c18078dcc893d205ac50bdc47009c756c62ca12c4ec1b4",
+    "samples": 2417872,
+    "checksum": 2216546.9860434495,
+    "nanCount": 0
+  },
+  "tnet0-surge-tank/steady": {
+    "digest": "41d1ba1e9a9fd00232ba92dc6943a0409567096c1aa855206107aa692664126e",
+    "samples": 15574,
+    "checksum": 42205.55553179608,
+    "nanCount": 0
+  },
+  "tnet0-surge-tank/quasi-steady": {
+    "digest": "f27459d58812168a3d87c69a344cbea72be336e8e55de060b57379815a79d3ec",
+    "samples": 15574,
+    "checksum": 42205.55500173905,
+    "nanCount": 0
+  },
+  "tnet0-surge-tank/unsteady": {
+    "digest": "c98d5deb4bf003f4ecf3c60d6d9e73471eb9fa983ae6dde468f92d1808423e26",
+    "samples": 15574,
+    "checksum": 42202.16580411052,
+    "nanCount": 0
+  },
+  "tnet3-burst-closed-tank/steady": {
+    "digest": "431f0d1c50c953c1c7325e0bf57f4991c85321f84ce9137f3ccfedb646b7de0a",
+    "samples": 2421336,
+    "checksum": 2218217.7945085387,
+    "nanCount": 0
+  },
+  "tnet3-burst-closed-tank/quasi-steady": {
+    "digest": "20caab4c92ae3245a6a9ab1ed7132da2d6fc0dcfeb524a2ab5a57b435027507d",
+    "samples": 2421336,
+    "checksum": 2217523.2750481293,
+    "nanCount": 0
+  },
+  "tnet3-burst-closed-tank/unsteady": {
+    "digest": "ba8de3ec49ac07ab1b9f75433779dee38a4d072444a6047a05c7cc0997769f4c",
+    "samples": 2421336,
+    "checksum": 2216999.5080730217,
+    "nanCount": 0
+  }
+}

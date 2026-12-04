@@ -341,6 +341,18 @@ class EpanetSimulatorImpl implements EpanetSimulator {
             project.setDemandModel(DemandModel.DDA, 0, 0, 0);
         }
 
+        // Send link status changes (valve_opening, pump_start_up, ...) to
+        // EPANET, so the steady state matches the transient's start. Only
+        // changed links are sent: setting Open on an active control valve
+        // would make EPANET treat it as fully open.
+        for (const [, link] of this.model.links()) {
+            const status = link.status === LinkStatus.Closed ? 0 : 1;
+            if (link._epanet_status !== status) {
+                project.setLinkValue(link._epanet_index as number, LinkProperty.InitStatus, status);
+                link._epanet_status = status;
+            }
+        }
+
         try {
             project.solveH();
             project.solveQ();
@@ -515,6 +527,11 @@ export class WaterNetworkModel {
                 nominal_pump_head: 0,
                 initial_flow: 0,
                 curve_coef: [0, 0, 0],
+                // EPANET's own link index and the status last sent to it
+                // (link.id is renumbered by TransientModel).
+                _epanet_index: i,
+                _epanet_status: initStatus === 1 ? 1 : 0,
+                check_valve: linkType === EpanetLinkType.CVPipe,
                 get_pump_curve() {
                     if (linkTypeName !== 'Pump') return { points: [] };
                     if (cachedPumpCurvePoints === null) {

@@ -6,7 +6,7 @@
  * stored in projection metadata so we can reverse the transform for display.
  */
 
-import type { Coordinates, NetworkData } from '@/types';
+import type { NetworkData } from '@/types';
 
 export const METERS_PER_DEGREE = 111_320;
 

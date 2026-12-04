@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { TransientModel, Initializer, MOCSimulator } from '../src/index.ts';
@@ -9,32 +10,16 @@ const inp = path.join(
     '../examples/networks/Tnet0.inp',
 );
 
-/** Samples of node 2 head from the unmodified simulator (tf=2, dt=0.01). */
-const SAMPLE_AT = [0, 50, 100, 150, 199];
-
-const GOLDEN: Record<string, number[]> = {
-    steady: [
-        749.9428100585938,
-        749.9427869398061,
-        749.9427638416412,
-        749.9427864190803,
-        749.9427990946973,
-    ],
-    'quasi-steady': [
-        749.9428100585938,
-        749.9427869390258,
-        749.9427638380022,
-        749.9427864237576,
-        749.9428089912367,
-    ],
-    unsteady: [
-        749.9428100585938,
-        749.9427872459157,
-        749.9427657979251,
-        749.9427857101264,
-        749.9428098771318,
-    ],
-};
+/**
+ * Samples of node 2 head (tf=2, dt=0.01), in tests/fixtures/moc-parity-samples.json
+ * (shared with the GPU test). Re-locked when the pipe slope was fixed to
+ * sin(atan(dz / L)); Python TSNet uses sin(atan(dz) / L).
+ */
+const PARITY = JSON.parse(fs.readFileSync(
+    path.join(path.dirname(fileURLToPath(import.meta.url)), 'fixtures/moc-parity-samples.json'), 'utf8',
+)) as { sampleAt: number[]; head: Record<string, number[]> };
+const SAMPLE_AT = PARITY.sampleAt;
+const GOLDEN = PARITY.head;
 
 async function node2Head(friction: string): Promise<number[]> {
     let tm = await TransientModel.create(inp);

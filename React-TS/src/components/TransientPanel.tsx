@@ -1,18 +1,22 @@
 import { useState, useMemo, useEffect, useRef } from 'react';
-import { useNetworkStore } from '@/store';
+import { useNetworkStore, type TransientEventUpdate } from '@/store';
 import { useUIStore } from '@/store';
 import { useSimulationStore } from '@/store';
 import { Zap, ChevronRight, ChevronLeft, Plus, Trash2, MousePointerClick, Play, ArrowLeft, Settings, List, Pencil, Check, Download } from 'lucide-react';
 import { downloadSimulationResults } from '@/lib/download-results';
 import { isMobileViewport } from '@/lib/use-is-mobile';
 import { newId } from '@/lib/utils';
+import {
+  autoThreadCount, maxThreadChoice, reportedCores, threadsSupported, useThreadChoice,
+} from '@/lib/thread-preference';
+import { useComputeChoice, webgpuAvailable, type ComputeChoice } from '@/lib/compute-preference';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Card, CardContent } from '@/components/ui/card';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { runSimulation } from '@/services/simulation';
-import type { TransientEvent, ValveEvent, PumpEvent, BurstEvent, LeakEvent, DemandPulseEvent, SurgeTankEvent, NetworkData, DemandModel } from '@/types';
+import type { TransientEvent, ValveEvent, PumpEvent, BurstEvent, LeakEvent, DemandPulseEvent, SurgeTankEvent, NetworkData, DemandModel, FrictionModel } from '@/types';
 
 type Tab = 'add-event' | 'events' | 'settings';
 type AddStep = 'element' | 'event-config';
@@ -28,6 +32,78 @@ function waitAnimationFrames(count: number): Promise<void> {
     };
     requestAnimationFrame(() => step(count - 1));
   });
+}
+
+/** Threads for one run. Saved per device; results are identical for any count. */
+function ThreadsField() {
+  const [choice, setChoice] = useThreadChoice();
+  const supported = threadsSupported();
+  const auto = autoThreadCount();
+  const options = Array.from({ length: maxThreadChoice() }, (_, i) => i + 1);
+  return (
+    <div className="space-y-1.5">
+      <Label className="text-[11px]">Threads</Label>
+      <Select
+        value={String(choice)}
+        onValueChange={(v) => setChoice(v === 'auto' ? 'auto' : Number(v))}
+        disabled={!supported}
+      >
+        <SelectTrigger className="h-8 text-sm">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="auto">Auto ({auto})</SelectItem>
+          {options.map((n) => (
+            <SelectItem key={n} value={String(n)}>{n === 1 ? '1 (no parallel)' : String(n)}</SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      <p className="text-[11px] text-muted-foreground">
+        {supported
+          ? `Splits one run across CPU threads (${reportedCores()} reported). Same results; helps large networks most. Auto skips threads for small networks.`
+          : 'This page cannot share memory between threads here, so runs use 1 thread.'}
+      </p>
+    </div>
+  );
+}
+
+const COMPUTE_HELP: Record<ComputeChoice, string> = {
+  auto: 'GPU (32-bit) for large networks when this browser has WebGPU, otherwise the CPU with automatic threads.',
+  cpu: 'Runs on the CPU. Choose how many threads below.',
+  'gpu-f32': 'Fastest. Heads usually within a few cm of the CPU. Runs where flow reverses under quasi-steady or unsteady friction can differ much more; use 64-bit to check.',
+  'gpu-df64': 'Emulated 64-bit on the GPU. Slower than 32-bit, matches the CPU to well under 1 mm.',
+};
+
+/**
+ * Where the MOC loop runs. Saved per device; GPU choices fall back to the CPU.
+ * The thread count only applies to the CPU, so it is shown only for "CPU";
+ * every other choice uses automatic threads if it ends up on the CPU.
+ */
+function ComputeField() {
+  const [choice, setChoice] = useComputeChoice();
+  const gpu = webgpuAvailable();
+  return (
+    <div className="space-y-1.5">
+      <Label className="text-[11px]">Compute device</Label>
+      <Select value={choice} onValueChange={(v) => setChoice(v as ComputeChoice)}>
+        <SelectTrigger className="h-8 text-sm">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value="auto">Auto</SelectItem>
+          <SelectItem value="cpu">CPU</SelectItem>
+          <SelectItem value="gpu-f32">GPU (fast, 32-bit)</SelectItem>
+          <SelectItem value="gpu-df64">GPU (64-bit emulated)</SelectItem>
+        </SelectContent>
+      </Select>
+      <p className="text-[11px] text-muted-foreground">
+        {gpu || choice === 'cpu'
+          ? COMPUTE_HELP[choice]
+          : 'This browser has no WebGPU, so runs use the CPU with automatic threads.'}
+      </p>
+      {choice === 'cpu' && <ThreadsField />}
+    </div>
+  );
 }
 
 export function TransientPanel() {
@@ -56,8 +132,15 @@ export function TransientPanel() {
 
   const [tab, setTab] = useState<Tab>(() => events.length > 0 ? 'settings' : 'add-event');
   const [addStep, setAddStep] = useState<AddStep>('element');
-  const [pickedElementId, setPickedElementId] = useState<string | null>(null);
-  const [eventType, setEventType] = useState<string>('valve-closure');
+  const [pickedElementId, setPickedElementId] = useState<string | null>(() => {
+    const isValid = selectedElementType === 'valve' || selectedElementType === 'pump' || selectedElementType === 'junction';
+    return isValid && selectedElementId ? selectedElementId : null;
+  });
+  const [eventType, setEventType] = useState<string>(() => {
+    if (selectedElementType === 'pump') return 'pump-shutdown';
+    if (selectedElementType === 'junction') return 'burst';
+    return 'valve-closure';
+  });
   const [isRunning, setIsRunning] = useState(false);
   const [editingEventId, setEditingEventId] = useState<string | null>(null);
 
@@ -96,21 +179,26 @@ export function TransientPanel() {
     ];
   }, [network]);
 
-  // Sync with map selection
+  // Sync with map selection changes while choosing an element
   useEffect(() => {
-    if (tab === 'add-event' && addStep === 'element' && selectedElementId && selectedElementType) {
-      const isValid = selectedElementType === 'valve' || selectedElementType === 'pump' || selectedElementType === 'junction';
-      if (isValid) {
-        setPickedElementId(selectedElementId);
-        const el = eventElements.find((e) => e.id === selectedElementId);
+    if (tab !== 'add-event' || addStep !== 'element') return;
+    return useUIStore.subscribe((state, prev) => {
+      if (state.selectedElementId === prev.selectedElementId && state.selectedElementType === prev.selectedElementType) {
+        return;
+      }
+      const id = state.selectedElementId;
+      const type = state.selectedElementType;
+      if (id && (type === 'valve' || type === 'pump' || type === 'junction')) {
+        setPickedElementId(id);
+        const el = eventElements.find((e) => e.id === id);
         if (el) {
           if (el.type === 'valve') setEventType('valve-closure');
           else if (el.type === 'pump') setEventType('pump-shutdown');
           else setEventType('burst');
         }
       }
-    }
-  }, [selectedElementId, selectedElementType, tab, addStep, eventElements]);
+    });
+  }, [tab, addStep, eventElements]);
 
   const pickedElement = eventElements.find((e) => e.id === pickedElementId);
 
@@ -363,7 +451,7 @@ export function TransientPanel() {
                 <NumberField label="Start Time (s)" value={ts} onChange={setTs} />
                 <NumberField label="Duration (s)" value={tc} onChange={setTc} />
                 <NumberField label="End Open %" value={se} onChange={setSe} step={0.1} />
-                <NumberField label="Constant (m)" value={m} onChange={setM} step={0.5} />
+                <NumberField label="Closing curve exponent" value={m} onChange={setM} step={0.5} />
               </div>
             )}
 
@@ -439,7 +527,7 @@ export function TransientPanel() {
                         <div>
                           <span className="text-xs font-medium">{formatEventType(event.type)}</span>
                           <p className="text-[11px] text-muted-foreground mt-0.5">
-                            {event.elementName} • {event.type !== 'surge-tank' ? `t=${(event as any).ts ?? 0}s` : 'surge tank'}
+                            {event.elementName} • {event.type !== 'surge-tank' ? `t=${'ts' in event ? event.ts : 0}s` : 'surge tank'}
                           </p>
                         </div>
                         <div className="flex items-center gap-0.5">
@@ -549,7 +637,7 @@ export function TransientPanel() {
                 <Label className="text-[11px]">Friction Model</Label>
                 <Select
                   value={settings.frictionModel}
-                  onValueChange={(v) => updateSettings({ frictionModel: v as any })}
+                  onValueChange={(v) => updateSettings({ frictionModel: v as FrictionModel })}
                 >
                   <SelectTrigger className="h-8 text-sm">
                     <SelectValue />
@@ -561,6 +649,8 @@ export function TransientPanel() {
                   </SelectContent>
                 </Select>
               </div>
+
+              <ComputeField />
             </div>
 
             {events.length === 0 && (
@@ -674,20 +764,16 @@ function formatEventType(type: string): string {
 function NumberField({
   label, value, onChange,
 }: { label: string; value: number; onChange: (v: number) => void; step?: number }) {
-  const [draft, setDraft] = useState(String(value));
-
-  useEffect(() => {
-    setDraft(String(value));
-  }, [value]);
+  const [editingDraft, setEditingDraft] = useState<string | null>(null);
+  const draft = editingDraft ?? String(value);
 
   const commit = () => {
-    const num = parseFloat(draft);
+    if (editingDraft === null) return;
+    const num = parseFloat(editingDraft);
     if (!isNaN(num)) {
       onChange(num);
-      setDraft(String(num));
-    } else {
-      setDraft(String(value));
     }
+    setEditingDraft(null);
   };
 
   return (
@@ -697,7 +783,7 @@ function NumberField({
         type="text"
         inputMode="decimal"
         value={draft}
-        onChange={(e) => setDraft(e.target.value)}
+        onChange={(e) => setEditingDraft(e.target.value)}
         onBlur={commit}
         onKeyDown={(e) => { if (e.key === 'Enter') commit(); }}
         className="h-7 text-xs"
@@ -717,11 +803,8 @@ function DtField({
   dt: number | null;
   onChange: (v: number | null) => void;
 }) {
-  const [draft, setDraft] = useState(dt !== null ? String(dt) : '');
-
-  useEffect(() => {
-    setDraft(dt !== null ? String(dt) : '');
-  }, [dt]);
+  const [editingDraft, setEditingDraft] = useState<string | null>(null);
+  const draft = editingDraft ?? (dt !== null ? String(dt) : '');
 
   const maxDt = useMemo(() => {
     if (!network) return null;
@@ -736,18 +819,17 @@ function DtField({
   }, [network, wavespeed]);
 
   const commit = () => {
-    const trimmed = draft.trim();
+    if (editingDraft === null) return;
+    const trimmed = editingDraft.trim();
     if (trimmed === '') {
       onChange(null);
     } else {
       const num = parseFloat(trimmed);
       if (!isNaN(num) && num > 0) {
         onChange(num);
-      } else {
-        // Reset to previous valid value
-        setDraft(dt !== null ? String(dt) : '');
       }
     }
+    setEditingDraft(null);
   };
 
   return (
@@ -758,7 +840,7 @@ function DtField({
         inputMode="decimal"
         placeholder={maxDt ? `Auto: ${maxDt.toFixed(5)}` : 'Auto'}
         value={draft}
-        onChange={(e) => setDraft(e.target.value)}
+        onChange={(e) => setEditingDraft(e.target.value)}
         onBlur={commit}
         onKeyDown={(e) => { if (e.key === 'Enter') commit(); }}
         className="h-7 text-xs"
@@ -780,7 +862,7 @@ function EventEditForm({
   updateEvent,
 }: {
   event: TransientEvent;
-  updateEvent: (id: string, updates: Partial<TransientEvent>) => void;
+  updateEvent: (id: string, updates: TransientEventUpdate) => void;
 }) {
   const type = event.type;
 
@@ -788,10 +870,10 @@ function EventEditForm({
     const e = event as ValveEvent | PumpEvent;
     return (
       <div className="grid grid-cols-2 gap-2 pt-1 border-t">
-        <NumberField label="Start Time (s)" value={e.ts} onChange={(v) => updateEvent(event.id, { ts: v } as any)} />
-        <NumberField label="Duration (s)" value={e.tc} onChange={(v) => updateEvent(event.id, { tc: v } as any)} />
-        <NumberField label="End Open %" value={e.se} onChange={(v) => updateEvent(event.id, { se: v } as any)} step={0.1} />
-        <NumberField label="Constant (m)" value={e.m} onChange={(v) => updateEvent(event.id, { m: v } as any)} step={0.5} />
+        <NumberField label="Start Time (s)" value={e.ts} onChange={(v) => updateEvent(event.id, { ts: v })} />
+        <NumberField label="Duration (s)" value={e.tc} onChange={(v) => updateEvent(event.id, { tc: v })} />
+        <NumberField label="End Open %" value={e.se} onChange={(v) => updateEvent(event.id, { se: v })} step={0.1} />
+        <NumberField label="Closing curve exponent" value={e.m} onChange={(v) => updateEvent(event.id, { m: v })} step={0.5} />
       </div>
     );
   }
@@ -800,9 +882,9 @@ function EventEditForm({
     const e = event as BurstEvent;
     return (
       <div className="grid grid-cols-2 gap-2 pt-1 border-t">
-        <NumberField label="Start Time (s)" value={e.ts} onChange={(v) => updateEvent(event.id, { ts: v } as any)} />
-        <NumberField label="Dev. Time (s)" value={e.tc} onChange={(v) => updateEvent(event.id, { tc: v } as any)} />
-        <NumberField label="Burst Coeff" value={e.finalBurstCoeff} onChange={(v) => updateEvent(event.id, { finalBurstCoeff: v } as any)} step={0.001} />
+        <NumberField label="Start Time (s)" value={e.ts} onChange={(v) => updateEvent(event.id, { ts: v })} />
+        <NumberField label="Dev. Time (s)" value={e.tc} onChange={(v) => updateEvent(event.id, { tc: v })} />
+        <NumberField label="Burst Coeff" value={e.finalBurstCoeff} onChange={(v) => updateEvent(event.id, { finalBurstCoeff: v })} step={0.001} />
       </div>
     );
   }
@@ -811,7 +893,7 @@ function EventEditForm({
     const e = event as LeakEvent;
     return (
       <div className="grid grid-cols-2 gap-2 pt-1 border-t">
-        <NumberField label="Leak Coeff" value={e.coeff} onChange={(v) => updateEvent(event.id, { coeff: v } as any)} step={0.001} />
+        <NumberField label="Leak Coeff" value={e.coeff} onChange={(v) => updateEvent(event.id, { coeff: v })} step={0.001} />
       </div>
     );
   }
@@ -820,10 +902,10 @@ function EventEditForm({
     const e = event as DemandPulseEvent;
     return (
       <div className="grid grid-cols-2 gap-2 pt-1 border-t">
-        <NumberField label="Start Time (s)" value={e.ts} onChange={(v) => updateEvent(event.id, { ts: v } as any)} />
-        <NumberField label="Duration (s)" value={e.tc} onChange={(v) => updateEvent(event.id, { tc: v } as any)} />
-        <NumberField label="Trans. Time (s)" value={e.tp} onChange={(v) => updateEvent(event.id, { tp: v } as any)} step={0.1} />
-        <NumberField label="Peak Amplitude" value={e.dp} onChange={(v) => updateEvent(event.id, { dp: v } as any)} step={0.1} />
+        <NumberField label="Start Time (s)" value={e.ts} onChange={(v) => updateEvent(event.id, { ts: v })} />
+        <NumberField label="Duration (s)" value={e.tc} onChange={(v) => updateEvent(event.id, { tc: v })} />
+        <NumberField label="Trans. Time (s)" value={e.tp} onChange={(v) => updateEvent(event.id, { tp: v })} step={0.1} />
+        <NumberField label="Peak Amplitude" value={e.dp} onChange={(v) => updateEvent(event.id, { dp: v })} step={0.1} />
       </div>
     );
   }
@@ -832,11 +914,11 @@ function EventEditForm({
     const e = event as SurgeTankEvent;
     return (
       <div className="grid grid-cols-2 gap-2 pt-1 border-t">
-        <NumberField label="Area (m²)" value={e.area} onChange={(v) => updateEvent(event.id, { area: v } as any)} />
+        <NumberField label="Area (m²)" value={e.area} onChange={(v) => updateEvent(event.id, { area: v })} />
         {e.tankType === 'closed' && (
           <>
-            <NumberField label="Height (m)" value={e.height ?? 0} onChange={(v) => updateEvent(event.id, { height: v } as any)} />
-            <NumberField label="Water Level (m)" value={e.waterLevel ?? 0} onChange={(v) => updateEvent(event.id, { waterLevel: v } as any)} />
+            <NumberField label="Height (m)" value={e.height ?? 0} onChange={(v) => updateEvent(event.id, { height: v })} />
+            <NumberField label="Water Level (m)" value={e.waterLevel ?? 0} onChange={(v) => updateEvent(event.id, { waterLevel: v })} />
           </>
         )}
       </div>

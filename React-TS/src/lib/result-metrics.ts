@@ -95,7 +95,7 @@ export function availableNodeMetrics(node: NodeSimulationResults | undefined): P
   });
 }
 
-export function availablePipeMetrics(_pipe: PipeSimulationResults | undefined): PlotMetricDef[] {
+export function availablePipeMetrics(): PlotMetricDef[] {
   return PIPE_METRICS;
 }
 

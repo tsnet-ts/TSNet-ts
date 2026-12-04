@@ -5,7 +5,7 @@ import { useNetworkStore } from '@/store';
 import { useUIStore } from '@/store';
 import { useAnimationStore } from '@/store';
 import { useSimulationStore } from '@/store';
-import { ELEMENT_COLORS, getIconSvgString } from '@/components/icons/network-elements';
+import { ELEMENT_COLORS, getIconSvgString } from '@/lib/network-icon-utils';
 import { buildColorMap, computeColorRange } from '@/lib/color-scale';
 import type { NetworkNode, NetworkLink } from '@/types';
 

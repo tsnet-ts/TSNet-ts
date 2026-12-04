@@ -17,7 +17,8 @@
     /* Path aliases */
     "paths": {
       "@/*": ["./src/*"],
-      "@tsnet-ts/ts-net": ["../TSNET-TS/src/index.ts"]
+      "@tsnet-ts/ts-net": ["../TSNET-TS/src/index.ts"],
+      "@tsnet-ts/ts-net/*": ["../TSNET-TS/src/*"]
     },
 
     /* Linting */

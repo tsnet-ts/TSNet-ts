@@ -39,6 +39,10 @@ export function setSteadyInteriorEngine(next: SteadyInteriorEngine): void {
     lastUsedWasm = false;
 }
 
+export function getSteadyInteriorEngine(): SteadyInteriorEngine {
+    return engine;
+}
+
 export function steadyKernelLoaded(): boolean {
     return loadKernel() !== null;
 }
