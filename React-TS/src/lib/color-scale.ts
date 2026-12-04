@@ -26,18 +26,43 @@ const CENTER: [number, number, number] = [250, 204, 21];
 const RED: [number, number, number] = [220, 38, 38];
 const CENTER_HEX = rgbToHex(CENTER);
 
-export function valueToColor(value: number, min: number, max: number): string {
-  if (max === min) return CENTER_HEX;
-  let t = (value - min) / (max - min);
+/** Map a value to a ramp position in [0, 1], with the square-root stretch around the middle. */
+function rampPosition(value: number, min: number, max: number): number {
+  const t = (value - min) / (max - min);
   const centered = t * 2 - 1;
   const scaled = Math.sign(centered) * Math.sqrt(Math.abs(centered));
-  t = (scaled + 1) / 2;
+  return (scaled + 1) / 2;
+}
 
+function rampColor(t: number): string {
   if (t <= 0.5) {
     return rgbToHex(lerpColor(BLUE, CENTER, t * 2));
   }
   return rgbToHex(lerpColor(CENTER, RED, (t - 0.5) * 2));
 }
+
+export function valueToColor(value: number, min: number, max: number): string {
+  if (max === min) return CENTER_HEX;
+  return rampColor(rampPosition(value, min, max));
+}
+
+/** Number of colour levels in COLOR_PALETTE (the last index is "no value"). */
+const PALETTE_LEVELS = 255;
+/** Palette index meaning "no value at this step" (drawn in the centre colour). */
+export const NO_VALUE_INDEX = 255;
+
+/**
+ * 256 precomputed colours: index 0..254 walk the ramp, 255 is the "no value" colour.
+ * Animation frames look colours up here instead of building hex strings.
+ */
+export const COLOR_PALETTE: readonly string[] = (() => {
+  const palette: string[] = new Array(PALETTE_LEVELS + 1);
+  for (let k = 0; k < PALETTE_LEVELS; k++) {
+    palette[k] = rampColor(k / (PALETTE_LEVELS - 1));
+  }
+  palette[NO_VALUE_INDEX] = CENTER_HEX;
+  return palette;
+})();
 
 export interface ColorRange {
   min: number;
@@ -149,21 +174,33 @@ export function computeColorRange(
   return { min, max };
 }
 
-export function buildColorMap(
+/**
+ * For each element, the COLOR_PALETTE index at every time step.
+ * One byte per element per step, instead of one hex string.
+ */
+export function buildColorIndexMap(
   results: SimulationResults,
   metric: AnimationMetric,
   range: ColorRange,
   network?: NetworkData | null,
-): Map<string, string[]> {
-  const colorMap = new Map<string, string[]>();
+): Map<string, Uint8Array> {
+  const colorMap = new Map<string, Uint8Array>();
   const { min, max } = range;
   const numSteps = results.time.length;
+  const centerIndex = Math.round((PALETTE_LEVELS - 1) / 2);
 
-  const colorsFor = (id: string, kind: 'node' | 'pipe'): string[] => {
-    const colors: string[] = new Array(numSteps);
+  const colorsFor = (id: string, kind: 'node' | 'pipe'): Uint8Array => {
+    const colors = new Uint8Array(numSteps);
     for (let i = 0; i < numSteps; i++) {
       const value = elementValue(results, network, id, kind, metric, i);
-      colors[i] = value == null ? CENTER_HEX : valueToColor(value, min, max);
+      if (value == null) {
+        colors[i] = NO_VALUE_INDEX;
+      } else if (max === min || !Number.isFinite(value)) {
+        colors[i] = centerIndex;
+      } else {
+        const t = Math.min(1, Math.max(0, rampPosition(value, min, max)));
+        colors[i] = Math.round(t * (PALETTE_LEVELS - 1));
+      }
     }
     return colors;
   };

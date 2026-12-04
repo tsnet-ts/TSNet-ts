@@ -1,4 +1,4 @@
-import { useEffect, useRef, useCallback } from 'react';
+import { useEffect } from 'react';
 import { useAnimationStore, useSimulationStore } from '@/store';
 import type { AnimationMetric } from '@/store';
 import { ANIMATION_METRIC_OPTIONS } from '@/lib/result-metrics';
@@ -18,51 +18,47 @@ export function AnimationControls() {
   const stopAnimation = useAnimationStore((s) => s.stopAnimation);
   const results = useSimulationStore((s) => s.results);
 
-  const rafRef = useRef<number>(0);
-  const lastTimeRef = useRef<number>(0);
-  const accumulatorRef = useRef<number>(0);
-
   const numSteps = results?.time.length ?? 0;
   const currentTime = results ? results.time[currentIndex] ?? 0 : 0;
   // Make 1x play the full simulation in ~5 seconds of real time
   const TARGET_DURATION = 5;
   const stepsPerSecond = numSteps > 1 ? (numSteps - 1) / TARGET_DURATION : 1;
 
-  const animate = useCallback((timestamp: number) => {
-    if (!lastTimeRef.current) {
-      lastTimeRef.current = timestamp;
-    }
-    const elapsed = timestamp - lastTimeRef.current;
-    lastTimeRef.current = timestamp;
-
-    // Accumulate fractional steps based on elapsed real time
-    accumulatorRef.current += elapsed * 0.001 * speed * stepsPerSecond;
-
-    if (accumulatorRef.current >= 1) {
-      const steps = Math.floor(accumulatorRef.current);
-      accumulatorRef.current -= steps;
-      const nextIndex = currentIndex + steps;
-      if (nextIndex >= numSteps) {
-        setCurrentIndex(numSteps - 1);
-        useAnimationStore.getState().togglePlay(); // auto-pause at end
-        return;
-      }
-      setCurrentIndex(nextIndex);
-    }
-
-    rafRef.current = requestAnimationFrame(animate);
-  }, [currentIndex, speed, stepsPerSecond, numSteps, setCurrentIndex]);
-
+  // One RAF loop per play session. It reads the index from the store, so it is
+  // not torn down and restarted on every step.
   useEffect(() => {
-    if (playing && animationActive) {
-      lastTimeRef.current = 0;
-      accumulatorRef.current = 0;
-      rafRef.current = requestAnimationFrame(animate);
-    }
-    return () => {
-      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    if (!playing || !animationActive) return;
+    let raf = 0;
+    let lastTime = 0;
+    let accumulator = 0;
+
+    const tick = (timestamp: number) => {
+      if (!lastTime) lastTime = timestamp;
+      const elapsed = timestamp - lastTime;
+      lastTime = timestamp;
+
+      // Accumulate fractional steps based on elapsed real time
+      accumulator += elapsed * 0.001 * speed * stepsPerSecond;
+
+      if (accumulator >= 1) {
+        const steps = Math.floor(accumulator);
+        accumulator -= steps;
+        const store = useAnimationStore.getState();
+        const nextIndex = store.currentIndex + steps;
+        if (nextIndex >= numSteps) {
+          setCurrentIndex(numSteps - 1);
+          store.togglePlay(); // auto-pause at end
+          return;
+        }
+        setCurrentIndex(nextIndex);
+      }
+
+      raf = requestAnimationFrame(tick);
     };
-  }, [playing, animationActive, animate]);
+
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [playing, animationActive, speed, stepsPerSecond, numSteps, setCurrentIndex]);
 
   if (!animationActive || !results) return null;
 
