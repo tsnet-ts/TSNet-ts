@@ -85,6 +85,12 @@ export interface PlanNode {
 
 export interface MocPlan {
     tn: number;
+    /**
+     * Results are recorded at steps ts % every === 0, into row ts / every, so
+     * a run keeps nOut rows instead of tn (memory on big networks).
+     */
+    every: number;
+    nOut: number;
     dt: number;
     friction: string;
     totalPoints: number;
@@ -101,7 +107,7 @@ export interface MocState {
     V: [Float64Array, Float64Array];
     dVdt: [Float64Array, Float64Array];
     dVdx: [Float64Array, Float64Array];
-    /** Pipe results, row-major [pipe k][ts]. */
+    /** Pipe results, row-major [pipe k][recorded row], nOut rows each. */
     sh: Float64Array; eh: Float64Array;
     sv: Float64Array; ev: Float64Array;
     sq: Float64Array; eq: Float64Array;
@@ -224,9 +230,11 @@ function pumpTuple(ctl: PumpCtl, scratch: number[], ts: number): unknown[] {
     return [coef, ctl.side];
 }
 
-function discharge(ctx: MocContext, nodeIdx: number, h0: number, ts: number, own: boolean, warnName: string, message: string): void {
+/** `ri`: recorded row for this step, or -1 when this step is not recorded. */
+function discharge(ctx: MocContext, nodeIdx: number, h0: number, ri: number, own: boolean, warnName: string, message: string): void {
     const node = ctx.nodes[nodeIdx];
-    const row = nodeIdx * ctx.plan.tn + ts;
+    const row = nodeIdx * ctx.plan.nOut + ri;
+    own = own && ri >= 0;
     if (h0 - node.elevation > 0) {
         const h = h0 - node.elevation;
         if (own) {
@@ -251,7 +259,8 @@ function discharge(ctx: MocContext, nodeIdx: number, h0: number, ts: number, own
  */
 export function stepPipes(ctx: MocContext, from: number, to: number, ts: number, list?: Int32Array): void {
     const { plan, state, nb } = ctx;
-    const { dt, friction, tn } = plan;
+    const { dt, friction, nOut, every } = plan;
+    const ri = ts % every === 0 ? ts / every : -1;
     const r = (ts - 1) & 1;
     const w = ts & 1;
     const Hr = state.H[r], Vr = state.V[r], Tr = state.dVdt[r], Xr = state.dVdx[r];
@@ -325,37 +334,43 @@ export function stepPipes(ctx: MocContext, from: number, to: number, ts: number,
         }
 
         // record results
-        const row = k * tn + ts;
-        state.sv[row] = VN[0];
-        state.ev[row] = VN[n];
-        state.sq[row] = VN[0] * pp.area;
-        state.eq[row] = VN[n] * pp.area;
-        state.sh[row] = HN[0];
-        state.eh[row] = HN[n];
+        if (ri >= 0) {
+            const row = k * nOut + ri;
+            state.sv[row] = VN[0];
+            state.ev[row] = VN[n];
+            state.sq[row] = VN[0] * pp.area;
+            state.eq[row] = VN[n] * pp.area;
+            state.sh[row] = HN[0];
+            state.eh[row] = HN[n];
+        }
 
         const sName = ctx.nodes[pp.startNode].name;
         if (pp.writesStart) {
-            discharge(ctx, pp.startNode, HN[0], ts, pp.ownsStart, sName,
+            discharge(ctx, pp.startNode, HN[0], ri, pp.ownsStart, sName,
                 `Negative pressure on node ${sName}. Backflow stopped by reverse flow preventer.`);
         }
         if (pp.writesEnd) {
             const eName = ctx.nodes[pp.endNode].name;
-            discharge(ctx, pp.endNode, HN[n], ts, pp.ownsEnd, eName,
+            discharge(ctx, pp.endNode, HN[n], ri, pp.ownsEnd, eName,
                 `Negative pressure on node ${eName}. Backflow stopped by reverse flow preventer.`);
         }
         if (pp.ownsStartTank) {
             const node = pipe.start_node;
             state.tankLevelNow[w * plan.nodes.length + pp.startNode] = node.water_level;
             state.tankFlowNow[w * plan.nodes.length + pp.startNode] = node.tank_flow;
-            state.level[plan.nodes[pp.startNode].tankIdx * tn + ts] = Math.max(node.water_level, 0);
-            state.tankflow[plan.nodes[pp.startNode].tankIdx * tn + ts] = node.tank_flow;
+            if (ri >= 0) {
+                state.level[plan.nodes[pp.startNode].tankIdx * nOut + ri] = Math.max(node.water_level, 0);
+                state.tankflow[plan.nodes[pp.startNode].tankIdx * nOut + ri] = node.tank_flow;
+            }
         }
         if (pp.ownsEndTank) {
             const node = pipe.end_node;
             state.tankLevelNow[w * plan.nodes.length + pp.endNode] = node.water_level;
             state.tankFlowNow[w * plan.nodes.length + pp.endNode] = node.tank_flow;
-            state.level[plan.nodes[pp.endNode].tankIdx * tn + ts] = Math.max(node.water_level, 0);
-            state.tankflow[plan.nodes[pp.endNode].tankIdx * tn + ts] = node.tank_flow;
+            if (ri >= 0) {
+                state.level[plan.nodes[pp.endNode].tankIdx * nOut + ri] = Math.max(node.water_level, 0);
+                state.tankflow[plan.nodes[pp.endNode].tankIdx * nOut + ri] = node.tank_flow;
+            }
         }
 
         // Unsteady friction: accelerations for the next step, into buffer w.

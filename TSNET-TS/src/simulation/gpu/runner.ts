@@ -144,7 +144,7 @@ export async function MOCSimulatorGPU(
         console.log("Please specify a friction model from 'steady', 'unsteady', and 'quasi-steady'");
     }
     prepareNodesForMoc(tm, tn);
-    const plan = buildMocPlan(tm, friction);
+    const plan = buildMocPlan(tm, friction, options.outputEvery ?? 1);
     const state = createMocState(plan, tm);
     const t0 = performance.now();
 
@@ -153,7 +153,7 @@ export async function MOCSimulatorGPU(
         for (const w of new Set(pk.startWarnings)) console.warn(w);
         await runChunks(device, handle, pk, precision, state, plan, options);
     }
-    finishMoc(tm, plan, state, options.outputEvery ?? 1);
+    finishMoc(tm, plan, state);
     lastRun = {
         precision, adapter: handle.adapterName, steps: Math.max(0, tn - 1),
         chunk: options.chunkSteps ?? 512, ms: performance.now() - t0,
@@ -227,12 +227,24 @@ async function runChunks(
     const lastFlow = new Float64Array(Math.max(nt, 1));
     let lastTs = 0;
 
+    const { every, nOut } = plan;
     const consume = (view: Float32Array, start: number, count: number) => {
         for (let c = 0; c < count; c++) {
             const ts = start + c;
             const base = c * recStride;
+            lastTs = ts;
+            // Every step's tank state is kept for the final values; results
+            // only for recorded steps (row ri).
+            if (ts % every !== 0) {
+                for (const t of ownedTanks) {
+                    lastLevel[t] = readR(view, base + pk.recTanks + t * 2, precision) + tankShift[t];
+                    lastFlow[t] = readR(view, base + pk.recTanks + t * 2 + 1, precision);
+                }
+                continue;
+            }
+            const ri = ts / every;
             for (let k = 0; k < np; k++) {
-                const row = k * tn + ts;
+                const row = k * nOut + ri;
                 const b = base + k * 4;
                 const sv = readR(view, b + 2, precision);
                 const ev = readR(view, b + 3, precision);
@@ -246,19 +258,18 @@ async function runChunks(
             for (let j = 0; j < pk.ownedNodes.length; j++) {
                 const i = pk.ownedNodes[j];
                 const b = base + pk.recNodes + i * 2;
-                state.demand[i * tn + ts] = readR(view, b, precision);
-                state.emitter[i * tn + ts] = readR(view, b + 1, precision);
+                state.demand[i * nOut + ri] = readR(view, b, precision);
+                state.emitter[i * nOut + ri] = readR(view, b + 1, precision);
             }
             for (const t of ownedTanks) {
                 const b = base + pk.recTanks + t * 2;
                 const level = readR(view, b, precision) + tankShift[t];
                 const flow = readR(view, b + 1, precision);
-                state.level[t * tn + ts] = Math.max(level, 0);
-                state.tankflow[t * tn + ts] = flow;
+                state.level[t * nOut + ri] = Math.max(level, 0);
+                state.tankflow[t * nOut + ri] = flow;
                 lastLevel[t] = level;
                 lastFlow[t] = flow;
             }
-            lastTs = ts;
         }
     };
 

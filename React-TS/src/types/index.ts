@@ -164,6 +164,11 @@ export interface SimulationResults {
   pipes: Record<string, PipeSimulationResults>;
   /** A caution about accuracy to show with the results (e.g. 32-bit GPU with strongly negative pressure). */
   notice?: string;
+  /**
+   * Seconds between saved results when the run kept fewer than every time
+   * step, so a large network fits in memory. Undefined when every step was kept.
+   */
+  outputStep?: number;
 }
 
 export type SimulationStatus = 'idle' | 'running' | 'success' | 'error';

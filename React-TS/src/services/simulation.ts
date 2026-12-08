@@ -137,6 +137,7 @@ export async function runSimulation(
             nodes: msg.result.nodes,
             pipes: msg.result.pipes,
             notice: msg.result.notice,
+            outputStep: msg.result.outputStep,
           };
           const yieldFrame = () => new Promise<void>((done) => {
             if (typeof requestAnimationFrame === 'function') {

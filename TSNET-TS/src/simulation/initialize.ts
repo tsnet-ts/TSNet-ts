@@ -43,21 +43,21 @@ export function Initializer(tm: TransientModel, t0: number, engine: string = 'DD
     const tn = Math.floor(tm.simulation_period / tm.time_step); // Total time steps
     console.log('Total Time Step in this simulation %s', tn);
 
-    // create new attributes for each pipe to store head and velocity results
-    // at its start and end node.
+    // Only allocate the t=0 slot here; the MOC engine sizes the output series
+    // for the recorded steps (`outputEvery`), avoiding an upfront
+    // O((6*pipes + 2*nodes) * tn) boxed-array allocation that OOMs large networks.
     for (const [, pipe] of tm.pipes()) {
-        pipe.start_node_head = new Array(tn).fill(0);
-        pipe.start_node_velocity = new Array(tn).fill(0);
-        pipe.start_node_flowrate = new Array(tn).fill(0);
-        pipe.end_node_head = new Array(tn).fill(0);
-        pipe.end_node_velocity = new Array(tn).fill(0);
-        pipe.end_node_flowrate = new Array(tn).fill(0);
+        pipe.start_node_head = [0];
+        pipe.start_node_velocity = [0];
+        pipe.start_node_flowrate = [0];
+        pipe.end_node_head = [0];
+        pipe.end_node_velocity = [0];
+        pipe.end_node_flowrate = [0];
     }
 
-    // create new attributes for each node to store head and discharge results
     for (const [, node] of tm.nodes()) {
-        node.demand_discharge = new Array(tn).fill(0);
-        node.emitter_discharge = new Array(tn).fill(0);
+        node.demand_discharge = [0];
+        node.emitter_discharge = [0];
     }
 
     // calculate initial conditions using EPAnet engine
@@ -103,14 +103,16 @@ export function Initializer(tm: TransientModel, t0: number, engine: string = 'DD
 
         const flowSign = Math.sign(results.link['flowrate'].loc(t0, pipe.name));
         const velocity = results.link['velocity'].loc(t0, pipe.name);
-        V = Array(pipe.number_of_segments + 1).fill(flowSign * velocity);
+        const nSeg = pipe.number_of_segments;
+        const v0 = flowSign * velocity;
+        V = new Array<number>(nSeg + 1).fill(v0);
 
-        H = Array.from({ length: pipe.number_of_segments + 1 }, (_, i) =>
-            results.node['head'].loc(t0, pipe.start_node.name) +
-            i * ((results.node['head'].loc(t0, pipe.end_node.name) -
-                results.node['head'].loc(t0, pipe.start_node.name)) /
-                (pipe.number_of_segments))
-        );
+        const hStart = results.node['head'].loc(t0, pipe.start_node.name);
+        const hStep = (results.node['head'].loc(t0, pipe.end_node.name) - hStart) / nSeg;
+        H = new Array<number>(nSeg + 1);
+        for (let i = 0; i <= nSeg; i++) {
+            H[i] = hStart + i * hStep;
+        }
 
         pipe.initial_head = H;
         pipe.initial_velocity = V;

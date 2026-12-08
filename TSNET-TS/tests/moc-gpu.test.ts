@@ -221,6 +221,36 @@ describe.skipIf(!enabled)('GPU MOC engine matches the CPU engine', () => {
             });
         }, 600_000);
     }
+
+    // Recording only every 7th step must keep exactly those rows of a full run
+    // (cases with a surge tank and an air chamber cover the tank series).
+    for (const id of ['tnet0-surge-tank', 'tnet3-burst-closed-tank']) {
+        it(`df64 ${id}: outputEvery 7 keeps the same rows as a full run`, async () => {
+            const c = CASES.find((x) => x.id === id)!;
+            const run = (outputEvery: number) => capture(async () => {
+                const { tm } = await prepareCase(c, c.friction);
+                return MOCSimulatorGPU(tm, c.friction, { precision: 'df64', gpu, outputEvery });
+            });
+            const { value: full } = await run(1);
+            const { value: thin } = await run(7);
+            const every7 = (a: ArrayLike<number> | undefined) =>
+                a ? Array.from(a).filter((_, i) => i % 7 === 0) : a;
+            expect(thin.simulation_timestamps).toEqual(every7(full.simulation_timestamps));
+            const fp = [...full.pipes()].map(([, p]) => p);
+            [...thin.pipes()].forEach(([, p], k) => {
+                expect(p.start_node_head).toEqual(every7(fp[k].start_node_head));
+                expect(p.end_node_flowrate).toEqual(every7(fp[k].end_node_flowrate));
+            });
+            const fn = [...full.nodes()].map(([, n]) => n);
+            [...thin.nodes()].forEach(([, n], i) => {
+                expect(n._head).toEqual(every7(fn[i]._head as number[]));
+                if (fn[i].demand_discharge.length > 1) expect(n.demand_discharge).toEqual(every7(fn[i].demand_discharge));
+                expect(n.water_level_timeseries).toEqual(every7(fn[i].water_level_timeseries));
+                expect(n.tank_flow_timeseries).toEqual(every7(fn[i].tank_flow_timeseries));
+                expect(n.water_level).toBe(fn[i].water_level);
+            });
+        }, 600_000);
+    }
 });
 
 describe('GPU support check', () => {
