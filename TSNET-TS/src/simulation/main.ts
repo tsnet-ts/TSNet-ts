@@ -115,8 +115,21 @@ export function MOCSimulator(tm: TransientModel, results_obj: string = 'results'
         p.push(pipe);
     }
 
+    const growToTn = (a: number[]) => {
+        const v0 = a[0] ?? 0;
+        a.length = tn;
+        a.fill(0, 1);
+        a[0] = v0;
+    };
+
     // initial condition
     for (const [, pipe] of tm.pipes()) {
+        growToTn(pipe.start_node_head);
+        growToTn(pipe.start_node_velocity);
+        growToTn(pipe.start_node_flowrate);
+        growToTn(pipe.end_node_head);
+        growToTn(pipe.end_node_velocity);
+        growToTn(pipe.end_node_flowrate);
         const pn = pipe.id - 1;
         H[pn] = [...pipe.initial_head];
         V[pn] = [...pipe.initial_velocity];
@@ -132,6 +145,9 @@ export function MOCSimulator(tm: TransientModel, results_obj: string = 'results'
     }
 
     for (const [, node] of tm.nodes()) {
+        // Every node keeps a full series, also nodes no pipe writes (zeros).
+        growToTn(node.demand_discharge);
+        growToTn(node.emitter_discharge);
         if (node.pulse_status === true) {
             node.base_demand_coeff = node.demand_coeff;
         }

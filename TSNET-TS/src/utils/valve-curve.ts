@@ -2,9 +2,8 @@
  * The tsnet.utils.valve_curve contains function to define
  * valve characteristics curve, gate valve by default.
  */
-import * as np from 'numpy-ts';
-
 // loss coefficients for a gate valve
+const GATE_OPEN = [100, 90, 80, 70, 60, 50, 40, 30, 20, 10, 0];
 const GATE_KL = [1 / 0.2, 2.50, 1.25, 0.625, 0.333, 0.17,
     0.100, 0.0556, 0.0313, 0.0167, 0.0];
 let gateTable: [number[], number[]] | null = null;
@@ -52,7 +51,7 @@ function interp(x: number, xp: number[], yp: number[]): number {
 export function valve_curve(s: number, coeff: [number[], number[]] | null = null): number {
     let table: [number[], number[]];
     if (coeff == null) {
-        gateTable ??= ascending([np.linspace(100, 0, 11).tolist() as number[], GATE_KL]);
+        gateTable ??= ascending([GATE_OPEN, GATE_KL]);
         table = gateTable;
     } else {
         table = ascending(coeff);

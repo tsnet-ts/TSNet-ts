@@ -6,7 +6,7 @@
 import {
     Workspace, Project,
     CountType, NodeType, LinkType as EpanetLinkType,
-    NodeProperty, LinkProperty,
+    NodeProperty, LinkProperty, TimeParameter,
     InitHydOption, DemandModel, FlowUnits
 } from 'epanet-js';
 import type { NDArray } from 'numpy-ts';
@@ -354,7 +354,14 @@ class EpanetSimulatorImpl implements EpanetSimulator {
         }
 
         try {
+            // Transient initialization only uses t = 0. Force single-period (Duration = 0)
+            // so extended-period .inp files (e.g. 24h–168h) do not write multi-hundred-MB
+            // binary output and report files in WASM memory.
+            project.setTimeParameter(TimeParameter.Duration, 0);
             project.solveH();
+            // solveQ writes output.bin, which report() and the binary read
+            // below need; without it the read throws and every run takes the
+            // slower fallback (hydraulics solved twice, different rounding).
             project.solveQ();
             project.report();
 
@@ -363,7 +370,15 @@ class EpanetSimulatorImpl implements EpanetSimulator {
             }
 
             const output = ws.readFile('output.bin', 'binary');
-            return readBinaryResults(new Uint8Array(output), flowFactor, lengthFactor);
+            const parsed = readBinaryResults(new Uint8Array(output), flowFactor, lengthFactor);
+            // Release temporary output/report files from the WASM virtual FS immediately.
+            try {
+                ws.writeFile('output.bin', '');
+                ws.writeFile('report.rpt', '');
+            } catch {
+                // ignore virtual FS cleanup failure
+            }
+            return parsed;
         } catch {
             project.openH();
             project.initH(InitHydOption.NoSave);
@@ -592,6 +607,26 @@ export class WaterNetworkModel {
 
         this.num_pipes = pipeCount;
         this.num_links = linkCount;
+    }
+
+    /**
+     * Release the underlying EPANET WASM project and virtual filesystem once
+     * steady-state initialization is complete, freeing WASM linear memory
+     * before large transient arrays are allocated.
+     */
+    closeEpanet(): void {
+        try {
+            this._project?.close();
+        } catch {
+            // already closed
+        }
+        try {
+            this._ws?.writeFile('model.inp', '');
+        } catch {
+            // ignore
+        }
+        this._project = null;
+        this._ws = null;
     }
 
     // ============ Iterators ============

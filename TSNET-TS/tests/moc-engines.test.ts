@@ -11,10 +11,10 @@ import { CASES, digestResults, prepareCase, type Friction } from '../scripts/moc
 const SMALL = CASES.filter((c) => !c.large);
 const FRICTIONS: Friction[] = ['steady', 'quasi-steady', 'unsteady'];
 
-async function digest(engine: 'legacy' | 'flat', id: string, friction: Friction): Promise<string> {
+async function digest(engine: 'legacy' | 'flat', id: string, friction: Friction, every = 1): Promise<string> {
     setMocEngine(engine);
     const { tm } = await prepareCase(CASES.find((c) => c.id === id)!, friction);
-    MOCSimulator(tm, 'no', friction);
+    MOCSimulator(tm, 'no', friction, undefined, every);
     return digestResults(tm).digest;
 }
 
@@ -26,6 +26,18 @@ describe('MOC engines', () => {
             it(`${c.id} / ${friction}: flat matches legacy bit for bit`, async () => {
                 const legacy = await digest('legacy', c.id, friction);
                 const flat = await digest('flat', c.id, friction);
+                expect(flat).toBe(legacy);
+            });
+        }
+    }
+
+    // The flat engine records only every 7th step; the legacy loop records all
+    // and thins afterwards. Same rows either way.
+    for (const c of SMALL) {
+        for (const friction of ['steady', 'unsteady'] as Friction[]) {
+            it(`${c.id} / ${friction}: recording every 7th step matches thinning afterwards`, async () => {
+                const legacy = await digest('legacy', c.id, friction, 7);
+                const flat = await digest('flat', c.id, friction, 7);
                 expect(flat).toBe(legacy);
             });
         }

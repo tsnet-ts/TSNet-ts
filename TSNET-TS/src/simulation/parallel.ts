@@ -183,7 +183,7 @@ export async function MOCSimulatorParallel(
     }
     const tStart = performance.now();
     prepareNodesForMoc(tm, tn);
-    const plan = buildMocPlan(tm, friction);
+    const plan = buildMocPlan(tm, friction, outputEvery);
     const state = createMocState(plan, tm, sharedAlloc);
     const ranges = partitionPipes(plan, threads);
     const parties = ranges.length;
@@ -251,7 +251,7 @@ export async function MOCSimulatorParallel(
         }
     }
 
-    finishMoc(tm, plan, state, outputEvery);
+    finishMoc(tm, plan, state);
     lastRun = {
         threads: parties,
         reason: `${parties} threads; pipes per thread ${ranges.map((r) => r.length).join('/')}`,

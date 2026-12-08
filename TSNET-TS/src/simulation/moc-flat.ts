@@ -78,13 +78,16 @@ function valveSeries(link: any, tn: number): Float64Array {
 /**
  * Build the run plan. Call after `Initializer`, and after the per-run node
  * setup MOCSimulator does (base demand, tank shape), which `runMocFlat` does.
+ * `outputEvery` > 1 records results only every that many steps.
  */
-export function buildMocPlan(tm: TransientModel, friction: string): MocPlan {
+export function buildMocPlan(tm: TransientModel, friction: string, outputEvery: number = 1): MocPlan {
     const [links1raw, links2raw, utype, dtype] = topology(tm);
     const links1 = links1raw as unknown as number[][];
     const links2 = links2raw as unknown as number[][];
     const dt = tm.time_step;
     const tn = Math.floor(tm.simulation_period / tm.time_step);
+    const every = Number.isInteger(outputEvery) && outputEvery > 1 ? outputEvery : 1;
+    const nOut = tn > 0 ? Math.floor((tn - 1) / every) + 1 : 0;
 
     const nodeIndex = new Map<Node, number>();
     const nodes: PlanNode[] = [];
@@ -285,14 +288,14 @@ export function buildMocPlan(tm: TransientModel, friction: string): MocPlan {
     });
 
     return {
-        tn, dt, friction, totalPoints: total, pipes, nodes,
+        tn, every, nOut, dt, friction, totalPoints: total, pipes, nodes,
         stepNodes: Int32Array.from(stepNodes), tankNodes: Int32Array.from(tankNodes),
     };
 }
 
 /** State with the initial condition loaded. Rows ts=0 of the results come from the model. */
 export function createMocState(plan: MocPlan, tm: TransientModel, alloc: Alloc = plainAlloc): MocState {
-    const { tn, totalPoints } = plan;
+    const { nOut, totalPoints } = plan;
     const np = plan.pipes.length;
     const nn = plan.nodes.length;
     const s: MocState = {
@@ -300,11 +303,11 @@ export function createMocState(plan: MocPlan, tm: TransientModel, alloc: Alloc =
         V: [alloc(totalPoints), alloc(totalPoints)],
         dVdt: [alloc(totalPoints), alloc(totalPoints)],
         dVdx: [alloc(totalPoints), alloc(totalPoints)],
-        sh: alloc(np * tn), eh: alloc(np * tn),
-        sv: alloc(np * tn), ev: alloc(np * tn),
-        sq: alloc(np * tn), eq: alloc(np * tn),
-        demand: alloc(nn * tn), emitter: alloc(nn * tn),
-        level: alloc(plan.tankNodes.length * tn), tankflow: alloc(plan.tankNodes.length * tn),
+        sh: alloc(np * nOut), eh: alloc(np * nOut),
+        sv: alloc(np * nOut), ev: alloc(np * nOut),
+        sq: alloc(np * nOut), eq: alloc(np * nOut),
+        demand: alloc(nn * nOut), emitter: alloc(nn * nOut),
+        level: alloc(plan.tankNodes.length * nOut), tankflow: alloc(plan.tankNodes.length * nOut),
         tankLevelNow: alloc(2 * nn), tankFlowNow: alloc(2 * nn),
     };
     const pipesObj: Pipe[] = [];
@@ -319,7 +322,7 @@ export function createMocState(plan: MocPlan, tm: TransientModel, alloc: Alloc =
             const v = pipe.initial_velocity;
             for (let i = 0; i < pp.n; i++) s.dVdx[0][pp.off + i] = (v[i + 1] - v[i]) / dx;
         }
-        const row = k * tn;
+        const row = k * nOut;
         s.sh[row] = pipe.start_node_head[0]; s.eh[row] = pipe.end_node_head[0];
         s.sv[row] = pipe.start_node_velocity[0]; s.ev[row] = pipe.end_node_velocity[0];
         s.sq[row] = pipe.start_node_flowrate[0]; s.eq[row] = pipe.end_node_flowrate[0];
@@ -328,7 +331,7 @@ export function createMocState(plan: MocPlan, tm: TransientModel, alloc: Alloc =
         if (nd.isTank) {
             s.tankLevelNow[i] = s.tankLevelNow[nn + i] = nd.water_level;
             s.tankFlowNow[i] = s.tankFlowNow[nn + i] = nd.tank_flow;
-            s.level[nd.tankIdx * tn] = nd.water_level;
+            s.level[nd.tankIdx * nOut] = nd.water_level;
         }
     });
     return s;
@@ -362,21 +365,23 @@ export function prepareNodesForMoc(tm: TransientModel, tn: number): void {
 /**
  * Copy results back into the model in the shape MOCSimulator produces:
  * per-pipe/per-node arrays, final node coefficients and tank state,
- * timestamps, output thinning, and node `_head`.
+ * timestamps and node `_head`. Results hold the plan's recorded rows
+ * (every `plan.every` steps), already thinned.
  */
-export function finishMoc(tm: TransientModel, plan: MocPlan, state: MocState, outputEvery: number): void {
-    const { tn, dt } = plan;
-    const every = Number.isInteger(outputEvery) && outputEvery > 1 ? outputEvery : 1;
+export function finishMoc(tm: TransientModel, plan: MocPlan, state: MocState): void {
+    const { tn, dt, every, nOut } = plan;
     const pipesObj: Pipe[] = [];
     for (const [, pipe] of tm.pipes()) pipesObj.push(pipe);
     const nodesObj: Node[] = [];
     for (const [, node] of tm.nodes()) nodesObj.push(node);
 
+    // Row 0 is already in dst (the initial condition); rows 1.. come from the run.
     const copy = (dst: number[], src: Float64Array, base: number) => {
-        for (let ts = 1; ts < tn; ts++) dst[ts] = src[base + ts];
+        dst.length = nOut;
+        for (let i = 1; i < nOut; i++) dst[i] = src[base + i];
     };
     pipesObj.forEach((pipe, k) => {
-        const base = k * tn;
+        const base = k * nOut;
         copy(pipe.start_node_head, state.sh, base);
         copy(pipe.end_node_head, state.eh, base);
         copy(pipe.start_node_velocity, state.sv, base);
@@ -391,10 +396,18 @@ export function finishMoc(tm: TransientModel, plan: MocPlan, state: MocState, ou
     }
     nodesObj.forEach((node, i) => {
         const nd = plan.nodes[i];
-        const base = i * tn;
+        const base = i * nOut;
         if (owned.has(i)) {
             copy(node.demand_discharge, state.demand, base);
             copy(node.emitter_discharge, state.emitter, base);
+        } else {
+            // No pipe writes this node: zeros after the initial value.
+            for (const a of [node.demand_discharge, node.emitter_discharge]) {
+                const v0 = a[0] ?? 0;
+                a.length = nOut;
+                a.fill(0, 1);
+                a[0] = v0;
+            }
         }
         // Final coefficients, as the original leaves them after its last step.
         if (tn > 1) {
@@ -403,14 +416,16 @@ export function finishMoc(tm: TransientModel, plan: MocPlan, state: MocState, ou
         }
         if (nd.isTank) {
             if (nd.hasTankOwner) {
-                copy(node.water_level_timeseries, state.level, nd.tankIdx * tn);
-                copy(node.tank_flow_timeseries, state.tankflow, nd.tankIdx * tn);
+                copy(node.water_level_timeseries, state.level, nd.tankIdx * nOut);
+                copy(node.tank_flow_timeseries, state.tankflow, nd.tankIdx * nOut);
                 node.water_level = state.tankLevelNow[((tn - 1) & 1) * plan.nodes.length + i];
                 node.tank_flow = state.tankFlowNow[((tn - 1) & 1) * plan.nodes.length + i];
             } else {
-                for (let ts = 1; ts < tn; ts++) {
-                    node.water_level_timeseries[ts] = Math.max(node.water_level, 0);
-                    node.tank_flow_timeseries[ts] = node.tank_flow;
+                node.water_level_timeseries.length = nOut;
+                node.tank_flow_timeseries.length = nOut;
+                for (let r = 1; r < nOut; r++) {
+                    node.water_level_timeseries[r] = Math.max(node.water_level, 0);
+                    node.tank_flow_timeseries[r] = node.tank_flow;
                 }
             }
             if (tn > 1) {
@@ -421,26 +436,8 @@ export function finishMoc(tm: TransientModel, plan: MocPlan, state: MocState, ou
     });
 
     const tt: number[] = [0];
-    for (let ts = 1; ts < tn; ts++) tt.push(ts * dt);
+    for (let r = 1; r < nOut; r++) tt.push(r * every * dt);
 
-    if (every > 1) {
-        const thin = (a: number[] | undefined) => {
-            if (!a) return;
-            let wi = 0;
-            for (let i = 0; i < a.length; i += every) a[wi++] = a[i];
-            a.length = wi;
-        };
-        thin(tt);
-        for (const pipe of pipesObj) {
-            thin(pipe.start_node_head); thin(pipe.end_node_head);
-            thin(pipe.start_node_velocity); thin(pipe.end_node_velocity);
-            thin(pipe.start_node_flowrate); thin(pipe.end_node_flowrate);
-        }
-        for (const node of nodesObj) {
-            thin(node.demand_discharge); thin(node.emitter_discharge);
-            thin(node.water_level_timeseries); thin(node.tank_flow_timeseries);
-        }
-    }
     fillClosedPipeResults(tm);
     for (const pipe of pipesObj) {
         if (!Array.isArray(pipe.start_node._head) || pipe.start_node._head.length === 0) {
@@ -455,11 +452,12 @@ export function finishMoc(tm: TransientModel, plan: MocPlan, state: MocState, ou
 
 /** Log lines the original loop prints at steps 2 and 3. */
 export function stepLogs(plan: MocPlan, state: MocState, ts: number, starttime: number, printTime: (s: number) => string): void {
-    if (ts === 2) {
-        const { tn } = plan;
+    // Step 1 is only in the results when every step is recorded.
+    if (ts === 2 && plan.every === 1) {
+        const { nOut } = plan;
         plan.pipes.forEach((pp, k) => {
-            const diff1 = state.sh[k * tn + 1] - state.sh[k * tn];
-            const diff2 = state.eh[k * tn + 1] - state.eh[k * tn];
+            const diff1 = state.sh[k * nOut + 1] - state.sh[k * nOut];
+            const diff2 = state.eh[k * nOut + 1] - state.eh[k * nOut];
             if (Math.abs(diff1) > 5e-1) console.log(`Initial condition discrepancy of pressure (${diff1.toFixed(4)} m) on the ${plan.nodes[pp.startNode].name} node`);
             if (Math.abs(diff2) > 5e-1) console.log(`Initial condition discrepancy of pressure (${diff2.toFixed(4)} m) on the ${plan.nodes[pp.endNode].name} node`);
         });
@@ -481,7 +479,7 @@ export function MOCSimulatorFlat(
         console.log("Please specify a friction model from 'steady', 'unsteady', and 'quasi-steady'");
     }
     prepareNodesForMoc(tm, tn);
-    const plan = buildMocPlan(tm, friction);
+    const plan = buildMocPlan(tm, friction, outputEvery);
     const state = createMocState(plan, tm);
     const ctx = createMocContext(plan, state);
     const np = plan.pipes.length;
@@ -496,6 +494,6 @@ export function MOCSimulatorFlat(
         beginStep(ctx, ts);
         stepPipes(ctx, 0, np, ts);
     }
-    finishMoc(tm, plan, state, outputEvery);
+    finishMoc(tm, plan, state);
     return tm;
 }

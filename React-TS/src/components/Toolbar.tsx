@@ -9,6 +9,10 @@ import { Separator } from '@/components/ui/separator';
 import { downloadSimulationResults } from '@/lib/download-results';
 import { resetSession } from '@/lib/reset-session';
 
+function formatStep(s: number): string {
+  return s < 1 ? `${+(s * 1000).toPrecision(3)} ms` : `${+s.toPrecision(3)} s`;
+}
+
 export function Toolbar() {
   const fileName = useNetworkStore((s) => s.fileName);
   const network = useNetworkStore((s) => s.network);
@@ -64,7 +68,13 @@ export function Toolbar() {
         )}
         {status === 'success' && results && (
           <>
-            <Badge variant="secondary" className="hidden lg:inline-flex bg-emerald-50 text-emerald-700 border-emerald-200">
+            <Badge
+              variant="secondary"
+              className="hidden lg:inline-flex bg-emerald-50 text-emerald-700 border-emerald-200"
+              title={results.outputStep
+                ? `Results saved every ${formatStep(results.outputStep)} of simulated time, so this network fits in memory.`
+                : undefined}
+            >
               Simulation Complete
             </Badge>
             {results.notice && (

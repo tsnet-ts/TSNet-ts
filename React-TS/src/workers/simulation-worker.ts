@@ -133,6 +133,8 @@ export interface WorkerSimulationResults {
   }>;
   /** A caution about accuracy to show with the results. */
   notice?: string;
+  /** Seconds between saved results, when fewer than every time step were kept to save memory. */
+  outputStep?: number;
 }
 
 function logModelStats(tm: TransientModel, label: string, extra?: Record<string, unknown>): void {
@@ -258,6 +260,27 @@ async function buildModel(input: WorkerSimulationInput): Promise<TransientModel>
   return tm;
 }
 
+/**
+ * Most result values a run may keep (6 per pipe and 2 per node, per recorded
+ * step). Each value costs about 20 bytes at its peak (the engine's 64-bit
+ * arrays, the model's copy, then the 32-bit arrays sent to the page), so this
+ * keeps a run's results near 300 MB at most. Recording every step of a big
+ * network used to run the tab out of memory.
+ */
+const MAX_RESULT_VALUES = 16_000_000;
+
+/** Record results every this many steps so a run fits MAX_RESULT_VALUES. */
+function pickOutputEvery(tm: TransientModel): { every: number; perStep: number; steps: number } {
+  let pipes = 0;
+  let nodes = 0;
+  for (const _ of tm.pipes()) { void _; pipes++; }
+  for (const _ of tm.nodes()) { void _; nodes++; }
+  const steps = tm.time_step > 0 ? Math.floor(tm.simulation_period / tm.time_step) : 0;
+  const perStep = 6 * pipes + 2 * nodes;
+  const every = Math.max(1, Math.ceil((perStep * steps) / MAX_RESULT_VALUES));
+  return { every, perStep, steps };
+}
+
 type GpuPick = { precision: 'f32' | 'df64' } | { reason: string | null };
 
 /**
@@ -288,6 +311,18 @@ async function run(input: WorkerSimulationInput): Promise<WorkerSimulationResult
 
   let tm = await buildModel(input);
 
+  const out = pickOutputEvery(tm);
+  const outputEvery = out.every;
+  const outputStep = outputEvery * tm.time_step;
+  debug('result sampling', {
+    outputEvery, outputStepS: outputStep, valuesPerStep: out.perStep, steps: out.steps,
+    keptValues: out.perStep * Math.ceil(out.steps / outputEvery), budget: MAX_RESULT_VALUES,
+  });
+  const finish = (r: WorkerSimulationResults): WorkerSimulationResults => {
+    if (outputEvery > 1) r.outputStep = outputStep;
+    return r;
+  };
+
   postProgress(40, 'Running MOC simulation...');
   const onProgress = (mocPercent: number) => {
     postProgress(40 + Math.floor(mocPercent * 0.5), 'Running MOC simulation...');
@@ -307,13 +342,15 @@ async function run(input: WorkerSimulationInput): Promise<WorkerSimulationResult
           ? 'Compiling GPU shaders (first run only)...'
           : 'Running MOC simulation...');
       };
-      tm = await MOCSimulatorGPU(tm, input.settings.frictionModel, { precision: pick.precision, onProgress, onStage });
+      tm = await MOCSimulatorGPU(tm, input.settings.frictionModel, {
+        precision: pick.precision, outputEvery, onProgress, onStage,
+      });
       debug('MOC engine', {
         engine: `gpu-${pick.precision}`, elapsedMs: Math.round(performance.now() - t0), compute, ...lastGpuRun(),
       });
       const result = extractResults(tm);
       if (pick.precision === 'f32') result.notice = lowPressureNotice(tm);
-      return result;
+      return finish(result);
     } catch (err) {
       // The failed run changed the model, so the CPU starts again from the .inp.
       fallback = `GPU run failed: ${err instanceof Error ? err.message : String(err)}`;
@@ -332,6 +369,7 @@ async function run(input: WorkerSimulationInput): Promise<WorkerSimulationResult
   tm = await runStage('MOCSimulator', () =>
     MOCSimulatorParallel(tm, input.settings.frictionModel, {
       threads,
+      outputEvery,
       minWork: picked ? 0 : undefined,
       createWorker: () => new Worker(new URL('./moc-compute-worker.ts', import.meta.url), { type: 'module' }),
       onProgress,
@@ -345,7 +383,7 @@ async function run(input: WorkerSimulationInput): Promise<WorkerSimulationResult
     sharedMemory: sharedMemoryAvailable(),
     ...lastParallelRun(),
   });
-  return extractResults(tm);
+  return finish(extractResults(tm));
 }
 
 /** Gauge pressure (m) below which a GPU 32-bit result gets a notice. */
